@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "delazurite"
-description = "Unofficial shader development tool for Minecraft: Bedrock Edition with RenderDragon graphics engine"
+description = "Unofficial shader development and reverse engineering tool for Minecraft: Bedrock Edition with RenderDragon graphics engine"
 keywords = ["shader", "minecraft", "bedrock", "renderdragon"]
 version = "0.10.0"
 readme = "README.md"

@@ -68,7 +68,7 @@ def unpack(args):
 
         # That should keep the project protected legally.
         skip_shaders = args.skip_shaders
-        if material.encryption != EncryptionType.NONE:
+        if not args.decrypt_for_personal_use:
             print(
                 f"Warning! {material.name} material is encrypted. "
                 "This tool cannot be used to obtain decrypted shaders."
@@ -396,6 +396,9 @@ def main():
     )
     group.add_argument(
         "--skip-shaders", action="store_true", help="Don't unpack compiled shaders"
+    )
+    group.add_argument(
+        "--decrypt-for-personal-use", action="store_true", help="Don't use if materials are encrypted"
     )
 
     # Restore arguments.
