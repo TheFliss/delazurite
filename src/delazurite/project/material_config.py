@@ -1,8 +1,8 @@
 import pyjson5, copy, os
 from .compiler_type import CompilerType
-from lazurite.compiler.macro_define import MacroDefine
+from delazurite.compiler.macro_define import MacroDefine
 from .shader_file_overwrite import ShaderFileOverwrite
-from lazurite.material.shader_pass.shader_definition import ShaderPlatform
+from delazurite.material.shader_pass.shader_definition import ShaderPlatform
 
 
 class MaterialConfig:

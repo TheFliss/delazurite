@@ -1,4 +1,4 @@
-from lazurite import util
+from delazurite import util
 from ..platform import ShaderPlatform
 from ..stage import ShaderStage
 from io import BytesIO

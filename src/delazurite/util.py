@@ -3,7 +3,7 @@ from functools import cache
 import struct
 import re
 
-from lazurite.material.platform import ShaderPlatform
+from delazurite.material.platform import ShaderPlatform
 
 
 # Reading binary files.

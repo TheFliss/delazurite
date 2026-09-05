@@ -1,6 +1,6 @@
 from io import BytesIO
 
-from lazurite import util
+from delazurite import util
 from ..platform import ShaderPlatform
 from ..stage import ShaderStage
 from .bgfx_shader import BgfxShader

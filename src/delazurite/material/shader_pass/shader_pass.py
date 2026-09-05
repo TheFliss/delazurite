@@ -1,7 +1,7 @@
 from io import BytesIO
 import os, json
 
-from lazurite import util
+from delazurite import util
 from .variant import Variant
 from ..platform import ShaderPlatform
 from ..stage import ShaderStage

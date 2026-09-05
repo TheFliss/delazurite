@@ -1,10 +1,10 @@
 import re
 
 from .macro_decompiler import restore_code, InputVariant
-from lazurite import util
-from lazurite.material.stage import ShaderStage
-from lazurite.material.platform import ShaderPlatform
-from lazurite.material.shader_pass.shader_input import (
+from delazurite import util
+from delazurite.material.stage import ShaderStage
+from delazurite.material.platform import ShaderPlatform
+from delazurite.material.shader_pass.shader_input import (
     Interpolation,
     Precision,
     ShaderInput,

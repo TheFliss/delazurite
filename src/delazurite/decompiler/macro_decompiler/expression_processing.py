@@ -1,7 +1,7 @@
 import sympy
 import re
 
-from lazurite import util
+from delazurite import util
 
 from .expression_search import (
     ExpressionSearchToken,

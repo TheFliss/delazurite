@@ -1,7 +1,7 @@
 import subprocess
-from lazurite.material.stage import ShaderStage
-from lazurite.material.platform import ShaderPlatform
-from lazurite.tempfile import CustomTempFile
+from delazurite.material.stage import ShaderStage
+from delazurite.material.platform import ShaderPlatform
+from delazurite.tempfile import CustomTempFile
 
 from .macro_define import MacroDefine
 

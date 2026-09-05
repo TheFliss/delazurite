@@ -40,4 +40,4 @@ Repository = "https://github.com/veka0/lazurite"
 
 
 [project.scripts]
-delazurite = "lazurite.cli:main"
+delazurite = "delazurite.cli:main"

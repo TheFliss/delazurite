@@ -4,12 +4,12 @@ import os
 from Crypto.Cipher import AES
 from io import BytesIO
 
-from lazurite.decompiler.macro_decompiler import InputVariant, restore_code
-from lazurite.decompiler.varying_decompiler import (
+from delazurite.decompiler.macro_decompiler import InputVariant, restore_code
+from delazurite.decompiler.varying_decompiler import (
     restore_varying,
     generate_varying_line,
 )
-from lazurite import util
+from delazurite import util
 
 from .uniform import Uniform
 from .buffer import Buffer

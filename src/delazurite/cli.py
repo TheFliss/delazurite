@@ -4,13 +4,13 @@ import os
 
 from concurrent.futures import ProcessPoolExecutor
 
-from lazurite import util
-import lazurite.project.project
-from lazurite.material import Material
-from lazurite.material.stage import ShaderStage
-from lazurite.material.platform import ShaderPlatform
-from lazurite.material.encryption import EncryptionType
-from lazurite.compiler.macro_define import MacroDefine
+from delazurite import util
+import delazurite.project.project
+from delazurite.material import Material
+from delazurite.material.stage import ShaderStage
+from delazurite.material.platform import ShaderPlatform
+from delazurite.material.encryption import EncryptionType
+from delazurite.compiler.macro_define import MacroDefine
 
 
 def list_packed_materials(args) -> list[str]:
@@ -189,7 +189,7 @@ def build(args):
     defines = [MacroDefine.from_string(d) for d in args.defines]
     for path in args.inputs:
         print(f'Compiling project "{path}"')
-        lazurite.project.project.compile(
+        delazurite.project.project.compile(
             path,
             args.profile,
             args.output,

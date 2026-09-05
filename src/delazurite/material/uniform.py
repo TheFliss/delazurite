@@ -2,7 +2,7 @@ import struct, json, os
 from enum import Enum
 from io import BytesIO
 
-from lazurite import util
+from delazurite import util
 
 
 class UniformType(Enum):

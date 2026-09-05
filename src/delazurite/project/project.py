@@ -11,18 +11,18 @@ from .material_config import MaterialConfig
 from .compiler_type import CompilerType
 from .project_config import ProjectConfig
 
-from lazurite import util
-from lazurite.material import Material
-from lazurite.material.shader_pass.shader_definition import ShaderPlatform
-from lazurite.material.stage import ShaderStage
-from lazurite.compiler.shaderc import ShadercCompiler, generate_bgfx_defines
-from lazurite.compiler.dxc import DxcCompiler
-from lazurite.compiler.macro_define import MacroDefine
-from lazurite.material.shader_pass import Pass
-from lazurite.material.shader_pass.variant import Variant
-from lazurite.material.shader_pass.shader_definition import ShaderDefinition
-from lazurite.tempfile import CustomTempFile
-from lazurite.compiler.glslang import Glslang
+from delazurite import util
+from delazurite.material import Material
+from delazurite.material.shader_pass.shader_definition import ShaderPlatform
+from delazurite.material.stage import ShaderStage
+from delazurite.compiler.shaderc import ShadercCompiler, generate_bgfx_defines
+from delazurite.compiler.dxc import DxcCompiler
+from delazurite.compiler.macro_define import MacroDefine
+from delazurite.material.shader_pass import Pass
+from delazurite.material.shader_pass.variant import Variant
+from delazurite.material.shader_pass.shader_definition import ShaderDefinition
+from delazurite.tempfile import CustomTempFile
+from delazurite.compiler.glslang import Glslang
 
 
 def _merge_source_by_name(

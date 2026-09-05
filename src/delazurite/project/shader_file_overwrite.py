@@ -1,4 +1,4 @@
-from lazurite.material.stage import ShaderStage
+from delazurite.material.stage import ShaderStage
 
 
 class ShaderFileOverwrite:

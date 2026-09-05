@@ -1,7 +1,7 @@
 import copy
 from io import BytesIO
 
-from lazurite import util
+from delazurite import util
 from .shader_definition import ShaderDefinition
 from ..platform import ShaderPlatform
 from ..stage import ShaderStage

@@ -2,9 +2,9 @@ import os, pyjson5
 from collections.abc import Callable
 from typing import Any
 
-from lazurite.material import Material
-from lazurite.material.shader_pass.shader_definition import ShaderPlatform
-from lazurite.compiler.macro_define import MacroDefine
+from delazurite.material import Material
+from delazurite.material.shader_pass.shader_definition import ShaderPlatform
+from delazurite.compiler.macro_define import MacroDefine
 
 
 class ProjectConfig:

@@ -2,7 +2,7 @@ import json, os
 from io import BytesIO
 from enum import Enum
 
-from lazurite import util
+from delazurite import util
 from .precision import Precision
 
 
