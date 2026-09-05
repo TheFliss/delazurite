@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 
 [project]
-name = "lazurite"
+name = "delazurite"
 description = "Unofficial shader development tool for Minecraft: Bedrock Edition with RenderDragon graphics engine"
 keywords = ["shader", "minecraft", "bedrock", "renderdragon"]
 version = "0.10.0"
 readme = "README.md"
 requires-python = ">=3.10"
-authors = [{ name = "veka0" }]
+authors = [{ name = "veka0" }, { name = "TheFliss_" }]
 
 classifiers = [
     # General
@@ -40,4 +40,4 @@ Repository = "https://github.com/veka0/lazurite"
 
 
 [project.scripts]
-lazurite = "lazurite.cli:main"
+delazurite = "lazurite.cli:main"

@@ -356,8 +356,8 @@ def convert(args):
 
 def main():
     parser = argparse.ArgumentParser(
-        prog="lazurite",
-        description="Unofficial shader development tool for Minecraft: Bedrock Edition with RenderDragon graphics engine",
+        prog="delazurite",
+        description="Unofficial shader development tool and reverse engineering for Minecraft: Bedrock Edition with RenderDragon graphics engine",
         epilog="For more information, see documentation at https://veka0.github.io/lazurite/",
     )
 
