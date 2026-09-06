@@ -28,7 +28,7 @@ class Pass:
         self.output_binding_signature = 0
         self.variants = []
 
-    def read(self, file: BytesIO, version: int):
+    def read(self, file: BytesIO, version: int, platforms_to_skip: list[str]):
         self.name = util.read_string(file)
         self.supported_platforms = SupportedPlatforms().parse_bit_string(
             util.read_string(file), version
@@ -57,7 +57,7 @@ class Pass:
             self.output_binding_signature = util.read_ulong(file)
 
         self.variants = [
-            Variant().read(file, version) for _ in range(util.read_ushort(file))
+            Variant().read(file, version, platforms_to_skip) for _ in range(util.read_ushort(file))
         ]
 
         return self
@@ -167,13 +167,16 @@ class Pass:
     def store(self, version: int, path: str = ".", skip_shaders=False):
         pass_dir = os.path.join(path, self.name)
 
-        with open(os.path.join(path, f"{self.name}.json"), "w") as f:
-            json.dump(self.serialize_properties(version), f, indent=4)
+        if not os.path.exists(pass_dir):
+            os.mkdir(pass_dir)
 
         if skip_shaders:
+            with open(os.path.join(path, f"{self.name}.json"), "w") as f:
+                json.dump(self.serialize_properties(version), f, indent=2)
             return self
 
-        os.mkdir(pass_dir)
+        with open(os.path.join(pass_dir, "pass.json"), "w") as f:
+            json.dump(self.serialize_properties(version), f, indent=2)
 
         for i in range(len(self.variants)):
             for shader in self.variants[i].shaders:

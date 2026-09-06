@@ -200,7 +200,7 @@ class Buffer:
 
     def store(self, version: int, path: str = "."):
         with open(os.path.join(path, f"{self.name}.json"), "w") as f:
-            json.dump(self.serialize_properties(), f, indent=4)
+            json.dump(self.serialize_properties(), f, indent=2)
 
         return self
 

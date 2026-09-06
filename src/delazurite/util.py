@@ -2,6 +2,7 @@ from io import BytesIO
 from functools import cache
 import struct
 import re
+import os
 
 from delazurite.material.platform import ShaderPlatform
 
@@ -281,3 +282,14 @@ def reconstruct_fragment_outputs(
         output = output.copy()
 
     return output
+
+def clear_dir(folder_path):
+    if not os.path.exists(folder_path):
+        return
+
+    for root, dirs, files in os.walk(folder_path, topdown=False):
+        for file in files:
+            os.remove(os.path.join(root, file))
+
+        for directory in dirs:
+            os.rmdir(os.path.join(root, directory))

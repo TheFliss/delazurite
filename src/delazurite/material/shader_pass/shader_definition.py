@@ -11,6 +11,7 @@ import copy
 class ShaderDefinition:
     stage: ShaderStage
     platform: ShaderPlatform
+    skip_platform: bool
     inputs: list[ShaderInput]
     hash: int
     bgfx_shader: BgfxShader
@@ -18,11 +19,12 @@ class ShaderDefinition:
     def __init__(self) -> None:
         self.stage = ShaderStage.Unknown
         self.platform = ShaderPlatform.Unknown
+        self.skip_platform = False
         self.inputs = []
         self.hash = 0
         self.bgfx_shader = BgfxShader()
 
-    def read(self, file: BytesIO, version: int):
+    def read(self, file: BytesIO, version: int, platforms_to_skip: list[str]):
         self.stage = ShaderStage[util.read_string(file)]
         self.platform = ShaderPlatform[util.read_string(file)]
 
@@ -37,6 +39,9 @@ class ShaderDefinition:
             raise Exception(
                 f'Platform name "{self.platform.name}" and index "{platform_index}" do not match! Index "{self.platform.get_value(version)}" was expected.'
             )
+
+        if self.platform.name in platforms_to_skip:
+            self.skip_platform = True
 
         self.inputs = [ShaderInput().read(file) for _ in range(util.read_ushort(file))]
         self.hash = util.read_ulonglong(file)

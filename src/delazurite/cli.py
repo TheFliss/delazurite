@@ -58,11 +58,14 @@ def list_unpacked_materials(args):
 
 
 def unpack(args):
+    if args.output != "" and not os.path.exists(args.output):
+        os.makedirs(args.output)
+
     for file in list_packed_materials(args):
         file_name: str = os.path.basename(file)
         print(file_name)
 
-        material = Material.load_bin_file(file)
+        material = Material.load_bin_file(file, args.platforms_to_skip)
         if args.sort_flags:
             material.sort_variants()
 
@@ -76,11 +79,14 @@ def unpack(args):
             skip_shaders = True
 
         material.store(
-            file_name.removesuffix(Material.EXTENSION), args.output, skip_shaders
+            file_name.removesuffix(Material.EXTENSION), args.output, skip_shaders, args.clear
         )
 
 
 def pack(args):
+    if args.output != "" and not os.path.exists(args.output):
+        os.makedirs(args.output)
+
     for file in list_unpacked_materials(args):
         file_name: str = os.path.basename(os.path.abspath(file)) + Material.EXTENSION
         print(file_name)
@@ -93,6 +99,9 @@ def pack(args):
 
 
 def label(args):
+    if args.output != "" and not os.path.exists(args.output):
+        os.makedirs(args.output)
+
     for file in list_packed_materials(args):
         file_name: str = os.path.basename(file)
         print(file_name)
@@ -104,6 +113,9 @@ def label(args):
 
 
 def clear(args):
+    if args.output != "" and not os.path.exists(args.output):
+        os.makedirs(args.output)
+
     for file in list_packed_materials(args):
         file_name: str = os.path.basename(file)
         print(file_name)
@@ -171,6 +183,9 @@ def restore_single_material(args, file: str):
 
 
 def restore(args):
+    if args.output != "" and not os.path.exists(args.output):
+        os.makedirs(args.output)
+
     paths = list_packed_materials(args)
 
     # Roughly sort tasks by complexity (estimated from file size).
@@ -186,6 +201,9 @@ def restore(args):
 
 
 def build(args):
+    if args.output != "" and not os.path.exists(args.output):
+        os.makedirs(args.output)
+
     defines = [MacroDefine.from_string(d) for d in args.defines]
     for path in args.inputs:
         print(f'Compiling project "{path}"')
@@ -396,6 +414,12 @@ def main():
     )
     group.add_argument(
         "--skip-shaders", action="store_true", help="Don't unpack compiled shaders"
+    )
+    group.add_argument(
+        "--platforms-to-skip", nargs='+', default=[], type=str, help="Don't unpack platform-specific compiled shaders"
+    )
+    group.add_argument(
+        "--clear", action="store_true", help="Delete an existing output directory"
     )
     group.add_argument(
         "--decrypt-for-personal-use", action="store_true", help="Don't use if materials are encrypted"

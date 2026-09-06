@@ -19,7 +19,7 @@ class Variant:
         self.flags = {}
         self.shaders = []
 
-    def read(self, file: BytesIO, version: int):
+    def read(self, file: BytesIO, version: int, platforms_to_skip: list[str]):
         self.is_supported = util.read_bool(file)
         flag_count = util.read_ushort(file)
         shader_count = util.read_ushort(file)
@@ -29,9 +29,11 @@ class Variant:
             key = util.read_string(file)
             self.flags[key] = util.read_string(file)
 
-        self.shaders = [
-            ShaderDefinition().read(file, version) for _ in range(shader_count)
-        ]
+        self.shaders = []
+        for _ in range(shader_count):
+            shader_def = ShaderDefinition().read(file, version, platforms_to_skip)
+            if not shader_def.skip_platform:
+                self.shaders.append(shader_def)
 
         return self
 

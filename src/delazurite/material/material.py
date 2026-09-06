@@ -37,6 +37,9 @@ class Material:
     uniforms: list[Uniform]
     uniform_overrides: dict[str, str]
     passes: list[Pass]
+    platforms_to_skip: list[str]
+
+    overwrite_existing: bool
 
     _encryption_key: bytes
     _encryption_nonce: bytes
@@ -50,14 +53,16 @@ class Material:
         self.uniforms = []
         self.uniform_overrides = {}
         self.passes = []
+        self.platforms_to_skip = []
 
         self._encryption_key = b""
         self._encryption_nonce = b""
 
-    def read(self, file: BytesIO):
+    def read(self, file: BytesIO, platforms_to_skip: list[str]):
         """
         Loads material definition from a binary file-like object.
         """
+        self.platforms_to_skip = platforms_to_skip
         self._validate_magic(file)
         self._validate_definition(file)
         self.version = util.read_ulonglong(file)
@@ -106,11 +111,15 @@ class Material:
             # Note: "Core/Builtins" material is missing this field.
             # This is likely a bug and will be fixed in future game updates
             self._read_uniform_overrides(file)
-        self._read_items(file, Pass, self.passes, util.read_ushort)
+        self._read_passes(file)
         self._validate_magic(file)
 
     def _read_parent(self, file: BytesIO):
         self.parent = util.read_string(file) if util.read_bool(file) else ""
+
+    def _read_passes(self, file: BytesIO):
+        count = util.read_ushort(file)
+        self.passes[:] = [Pass().read(file, self.version, self.platforms_to_skip) for _ in range(count)]
 
     def _read_items(self, file: BytesIO, item_type, item_list, read_count):
         count = read_count(file)
@@ -198,12 +207,16 @@ class Material:
             "passes": [render_pass.name for render_pass in self.passes],
         }
 
-    def store(self, name: str, path: str = ".", skip_shaders=False):
+    def store(self, name: str, path: str = ".", skip_shaders=False, clear_existing=False):
         """
         Stores material as a file structure.
         """
-        material_dir = os.path.join(path, name)
-        os.makedirs(material_dir)
+        material_dir = os.path.abspath(os.path.join(path, name))
+        print(material_dir)
+        if not os.path.exists(material_dir):
+            os.makedirs(material_dir)
+        elif clear_existing:
+            util.clear_dir(material_dir)
 
         self._store_json(material_dir)
         self._store_items(material_dir, "buffers", self.buffers)
@@ -213,14 +226,15 @@ class Material:
     def _store_json(self, material_dir):
         json_path = os.path.join(material_dir, "material.json")
         with open(json_path, "w") as f:
-            json.dump(self.serialize_properties(), f, indent=4)
+            json.dump(self.serialize_properties(), f, indent=2)
 
     def _store_items(
         self, material_dir: str, subfolder: str, item_list: list, skip_shaders=False
     ):
         if item_list:
             subfolder_dir = os.path.join(material_dir, subfolder)
-            os.mkdir(subfolder_dir)
+            if not os.path.exists(subfolder_dir):
+                os.mkdir(subfolder_dir)
 
             args = [True] if skip_shaders else []
             for item in item_list:
@@ -314,14 +328,14 @@ class Material:
             )
 
     @classmethod
-    def load_bin_file(cls, path: str):
+    def load_bin_file(cls, path: str, platforms_to_skip: list[str]):
         """
         Creates a material definition from binary file at specified path.
         """
         if os.path.isfile(path):
             material = cls()
             with open(path, "rb") as f:
-                material.read(f)
+                material.read(f, platforms_to_skip)
             return material
         else:
             raise Exception(f'Failed to load material at "{path}", it\'s not a file')
@@ -366,7 +380,10 @@ class Material:
         folder_path = os.path.join(material_dir, item_name)
 
         # Read all json files in the folder.
-        item_definitions = self._read_item_definitions(folder_path)
+        if item_name == "passes":
+            item_definitions = self._read_pass_definitions(folder_path, item_names)
+        else:
+            item_definitions = self._read_item_definitions(folder_path)
 
         new_items = []
         for name in item_names:
@@ -387,6 +404,36 @@ class Material:
                 new_items.append(constructor().load(value, folder_path))
 
         items_list[:] = new_items
+
+    def _read_pass_definitions(self, folder_path: str, item_names: str):
+        item_definitions = {}
+        if not os.path.isdir(folder_path):
+            return item_definitions
+
+        for file_name in os.listdir(folder_path):
+            file_path = os.path.join(folder_path, file_name)
+            if not os.path.isfile(file_path) or not file_name.endswith(".json"):
+                continue
+
+            with open(file_path) as f:
+                definition: dict = pyjson5.load(f)
+
+            if "name" in definition:
+                item_definitions[definition["name"]] = definition
+            else:
+                item_definitions[file_name.removesuffix(".json")] = definition
+
+        for file_name in item_names:
+            file_path = os.path.join(folder_path, file_name, "pass.json")
+            if not os.path.exists(file_path) or not os.path.isfile(file_path):
+                continue
+
+            with open(file_path) as f:
+                definition: dict = pyjson5.load(f)
+
+            item_definitions[file_name] = definition
+
+        return item_definitions
 
     def _read_item_definitions(self, folder_path: str):
         item_definitions = {}
