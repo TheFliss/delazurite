@@ -9,6 +9,11 @@ from delazurite.decompiler.varying_decompiler import (
     restore_varying,
     generate_varying_line,
 )
+from delazurite.decompiler.dxil_decompiler import (
+    DxilSpirv,
+    SpirvCross,
+    decompile_dxbc,
+)
 from delazurite import util
 
 from .uniform import Uniform
@@ -587,7 +592,17 @@ class Material:
                         for key, value in variant.flags.items():
                             flags["f_" + key] = value
 
-                        code = shader.bgfx_shader.shader_bytes.decode()
+                        try:
+                            code = shader.bgfx_shader.shader_bytes.decode()
+                        except UnicodeDecodeError:
+                            print(
+                                f'Warning! Skipping shader "{shader_pass.name}" '
+                                f"variant ({shader.stage.name}/{shader.platform.name}) during "
+                                "restore: shader code is not plain text. It was "
+                                "probably not decompiled yet or is encrypted."
+                            )
+                            continue
+
                         code_list.append(InputVariant(flags, code))
             if not shader_definitions:
                 continue
@@ -673,6 +688,62 @@ class Material:
         """
         for shader_pass in self.passes:
             shader_pass.sort_variants()
+
+    def decompile_dxil(
+        self,
+        dxil_spirv: DxilSpirv,
+        spirv_cross: SpirvCross,
+        spirv_cross_args: list[str] | None = None,
+        platforms: set[ShaderPlatform] | None = None,
+        backend: str = "bgfx",
+    ) -> list[tuple["Pass", int, "ShaderDefinition"]]:
+        """
+        Attempts to decompile compiled shaders of DXIL platforms (Direct3D SM 6.x)
+        into HLSL ("dxc" backend) or GLSL ("bgfx" backend) source code, using
+        dxil-spirv and spirv-cross tools.
+
+        Decompiled code replaces compiled shader bytes in-place, so that it can
+        be stored to files or restored with the standard restore pipeline.
+        Legacy bytecode (Direct3D SM 4.x/5.x) is skipped.
+
+        Returns a list of tuples (pass, variant index, shader definition) for
+        every successfully decompiled shader.
+        """
+        if backend not in ("dxc", "bgfx"):
+            raise Exception(f'Unknown decompilation backend "{backend}"')
+
+        decompiled: list[tuple[Pass, int, ShaderDefinition]] = []
+
+        for shader_pass in self.passes:
+            for variant_index, variant in enumerate(shader_pass.variants):
+                for shader in variant.shaders:
+                    if platforms is not None and shader.platform not in platforms:
+                        continue
+
+                    try:
+                        code = decompile_dxbc(
+                            shader.bgfx_shader.shader_bytes,
+                            shader.stage.name,
+                            dxil_spirv,
+                            spirv_cross,
+                            spirv_cross_args,
+                            hlsl=(backend == "dxc"),
+                        )
+                    except Exception as e:
+                        print(
+                            f"Warning! Failed to decompile shader "
+                            f'"{shader_pass.name}" variant {variant_index} '
+                            f"({shader.stage.name}/{shader.platform.name}):\n{e}"
+                        )
+                        continue
+
+                    if code is None:
+                        continue
+
+                    shader.bgfx_shader.shader_bytes = code.encode()
+                    decompiled.append((shader_pass, variant_index, shader))
+
+        return decompiled
 
     def get_platforms(self):
         """
