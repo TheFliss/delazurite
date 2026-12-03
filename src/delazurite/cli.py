@@ -4,6 +4,7 @@ import os
 import sys
 import json
 
+import pyjson5
 from concurrent.futures import ProcessPoolExecutor
 
 from delazurite import util
@@ -13,6 +14,10 @@ from delazurite.material.stage import ShaderStage
 from delazurite.material.platform import ShaderPlatform
 from delazurite.material.encryption import EncryptionType
 from delazurite.compiler.macro_define import MacroDefine
+from delazurite.material.shader_pass import Pass
+from delazurite.material.shader_pass.variant import Variant
+from delazurite.material.shader_pass.shader_definition import ShaderDefinition
+from delazurite.decompiler.dxil_decompiler import DxilSpirv, SpirvCross
 
 
 def list_packed_materials(args) -> list[str]:
@@ -63,6 +68,19 @@ def unpack(args):
     if args.output != "" and not os.path.exists(args.output):
         os.makedirs(args.output)
 
+    dxil_spirv = None
+    spirv_cross = None
+    if args.decompile_dxil:
+        if args.skip_shaders:
+            print(
+                "Warning! --skip-shaders argument was provided, "
+                "so shaders cannot be decompiled."
+            )
+        else:
+            # Raises an exception with a clear message if tools are not found.
+            dxil_spirv = DxilSpirv(args.dxil_spirv)
+            spirv_cross = SpirvCross(args.spirv_cross)
+
     for file in list_packed_materials(args):
         file_name: str = os.path.basename(file)
         print(file_name)
@@ -73,7 +91,7 @@ def unpack(args):
 
         # That should keep the project protected legally.
         skip_shaders = args.skip_shaders
-        if not args.decrypt_for_personal_use:
+        if material.encryption != EncryptionType.NONE and not args.decrypt_for_personal_use:
             print(
                 f"Warning! {material.name} material is encrypted. "
                 "This tool cannot be used to obtain decrypted shaders."
@@ -83,6 +101,38 @@ def unpack(args):
         material.store(
             file_name.removesuffix(Material.EXTENSION), args.output, skip_shaders, args.clear
         )
+
+        if args.decompile_dxil and not skip_shaders:
+            material_name = file_name.removesuffix(Material.EXTENSION)
+            material_dir = os.path.abspath(os.path.join(args.output, material_name))
+
+            decompiled = material.decompile_dxil(
+                dxil_spirv, spirv_cross, args.spirv_cross_args, backend=args.decompile_backend
+            )
+            for shader_pass, variant_index, shader in decompiled:
+                _store_decompiled_shader(
+                    shader_pass, variant_index, shader, material_dir, args.decompile_backend
+                )
+            print(f"Decompiled {len(decompiled)} shaders via dxil-spirv and spirv-cross")
+
+
+def _store_decompiled_shader(
+    shader_pass: Pass, variant_index: int, shader, material_dir: str, backend: str = "bgfx"
+):
+    """
+    Stores decompiled HLSL/GLSL source code of a single shader into
+    "<material_dir>/passes/<pass_name>/<index>.<platform>.<stage>.decompiled.<ext>".
+    """
+    extension = "hlsl" if backend == "dxc" else "glsl"
+
+    file_name = shader.get_shader_file_name(variant_index)
+    file_name = file_name.removesuffix(
+        "." + shader.platform.file_extension()
+    ) + f".decompiled.{extension}"
+
+    folder_path = os.path.join(material_dir, "passes", shader_pass.name)
+    with open(os.path.join(folder_path, file_name), "wb") as f:
+        f.write(shader.bgfx_shader.shader_bytes)
 
 
 def pack(args):
@@ -374,25 +424,453 @@ def convert(args):
             material.write(f)
 
 def create_project(args):
-    if args.project_path != "" and not os.path.exists(args.project_path):
-        os.makedirs(args.project_path)
+    project_path = args.project_path
 
-    project_config_path = os.path.join(args.project_path, "project.json")
+    if not os.path.exists(project_path):
+        os.makedirs(project_path)
+    elif not os.path.isdir(project_path):
+        raise Exception(f'"{project_path}" is not a folder')
+
+    project_config_path = os.path.join(project_path, "project.json")
+    if os.path.exists(project_config_path) and not args.force:
+        raise Exception(
+            f'Project config "{project_config_path}" already exists, '
+            "use --force to overwrite it"
+        )
 
     config_temp = {
         "base_profile": {
             "platforms": args.platforms,
             "merge_source": args.merge_source,
-            "include_patterns": []
+            "include_patterns": [],
         }
     }
 
     with open(project_config_path, "w", encoding="utf-8") as json_file:
         json.dump(config_temp, json_file, indent=2)
 
+    print(f'Created project at "{os.path.abspath(project_path)}"')
+    print(
+        f'Use "delazurite create-material -P {project_path} MATERIAL_NAME" '
+        "to add materials to the project"
+    )
+
+
+def _get_default_platforms():
+    return [ShaderPlatform.ESSL_310, ShaderPlatform.Direct3D_SM65]
+
+
+def _get_project_platforms(project_path: str) -> list[ShaderPlatform]:
+    """
+    Reads target platforms from the base profile of the project config.
+    Falls back to default platforms if the config is missing or empty.
+    """
+    config_path = os.path.join(project_path, "project.json")
+    if os.path.isfile(config_path):
+        try:
+            with open(config_path) as f:
+                json_data = pyjson5.load(f)
+            platforms = json_data.get("base_profile", {}).get("platforms", [])
+            if platforms:
+                return [ShaderPlatform[name] for name in platforms]
+        except Exception as e:
+            print(f'Warning! Failed to read project config "{config_path}": {e}')
+
+    return _get_default_platforms()
+
+
+def _write_template_sources(mat_dir: str, supported_platforms: list[str] | None = None):
+    """
+    Writes per-material compiler config and template shader source files.
+    """
+    config = {
+        "compiler": {"type": "shaderc", "options": []},
+        "file_overwrite": {
+            "default": {
+                "fragment": "shaders/fragment.sc",
+                "vertex": "shaders/vertex.sc",
+                "varying": "shaders/varying.def.sc",
+            }
+        },
+    }
+    if supported_platforms is not None:
+        config["supported_platforms"] = supported_platforms
+
+    with open(os.path.join(mat_dir, "config.json"), "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=2)
+
+    shaders_dir = os.path.join(mat_dir, "shaders")
+    os.makedirs(shaders_dir, exist_ok=True)
+
+    with open(os.path.join(shaders_dir, "vertex.sc"), "w") as f:
+        f.write(
+            "// TODO: This is a minimal template vertex shader. Write your own code here.\n"
+            "//\n"
+            "// Vertex attributes, varyings and fragment outputs are declared in\n"
+            "// the shaders/varying.def.sc file, and referenced with $input / $output.\n"
+            "// Attributes are prefixed with \"a_\", varyings with \"v_\".\n"
+            "\n"
+            "$input a_position\n"
+            "$output v_color0\n"
+            "\n"
+            "void main() {\n"
+            "    gl_Position = vec4(a_position, 1.0);\n"
+            "    v_color0 = vec4(1.0, 1.0, 1.0, 1.0);\n"
+            "}\n"
+        )
+
+    with open(os.path.join(shaders_dir, "fragment.sc"), "w") as f:
+        f.write(
+            "// TODO: This is a minimal template fragment shader. Write your own code here.\n"
+            "//\n"
+            "// Varyings and fragment outputs are declared in the\n"
+            "// shaders/varying.def.sc file, and referenced with $input / $output.\n"
+            "\n"
+            "$input v_color0\n"
+            "\n"
+            "void main() {\n"
+            "    gl_FragColor = v_color0;\n"
+            "}\n"
+        )
+
+    with open(os.path.join(shaders_dir, "varying.def.sc"), "w") as f:
+        f.write(
+            "// Declares vertex attributes, varyings and fragment outputs.\n"
+            "// Format: [<precision>] [<interpolation>] <type> <name> : <semantic>;\n"
+            "//\n"
+            "// Vertex attributes are referenced with the \"a_\" prefix,\n"
+            "// varyings with the \"v_\" prefix inside shader code.\n"
+            "//\n"
+            "// Examples of additional declarations:\n"
+            "// vec2 a_texcoord0 : TEXCOORD0;\n"
+            "// vec4 a_color0 : COLOR0;\n"
+            "// lowp vec3 v_normal : NORMAL;\n"
+            "\n"
+            "vec3 a_position : POSITION;\n"
+            "vec4 v_color0 : COLOR0;\n"
+        )
+
+
+def _register_materials(project_path: str, names: list[str]):
+    """
+    Adds material folders to the include patterns of the project base profile,
+    so that they are picked up by the build command.
+    """
+    config_path = os.path.join(project_path, "project.json")
+    if not os.path.isfile(config_path):
+        print(
+            f'Warning! Project config "{config_path}" was not found. '
+            "Materials were not registered in the project, they will not be "
+            "compiled unless added to include_patterns manually.\n"
+            'Hint: create a project with the "create" command first.'
+        )
+        return
+
+    with open(config_path) as f:
+        json_data = pyjson5.load(f)
+
+    base_profile = json_data.setdefault("base_profile", {})
+    include_patterns = base_profile.setdefault("include_patterns", [])
+
+    updated = False
+    for name in names:
+        if name not in include_patterns:
+            include_patterns.append(name)
+            updated = True
+
+    if updated:
+        with open(config_path, "w", encoding="utf-8") as f:
+            json.dump(json_data, f, indent=2)
+
+
+def _add_empty_material(project_path: str, name: str, platforms: list[ShaderPlatform]):
+    """
+    Creates a material folder with an empty template for creating a shader
+    from scratch: material.json, a template pass with shader definitions for
+    each target platform, compiler config and shader source stubs.
+    """
+    mat_dir = os.path.join(project_path, name)
+    if os.path.exists(mat_dir):
+        raise Exception(f'Material folder "{mat_dir}" already exists')
+
+    material = Material()
+    material.version = Material.LATEST_VERSION
+    material.name = name
+
+    shader_pass = Pass()
+    shader_pass.name = "Opaque"
+
+    variant = Variant()
+    variant.is_supported = True
+    for platform in platforms:
+        for stage in (ShaderStage.Vertex, ShaderStage.Fragment):
+            shader = ShaderDefinition()
+            shader.stage = stage
+            shader.platform = platform
+            variant.shaders.append(shader)
+    shader_pass.variants = [variant]
+    material.passes = [shader_pass]
+
+    # Stores material.json, passes/Opaque/pass.json and empty shader stubs,
+    # which are required for the folder to be recognized as a material.
+    material.store(name, project_path)
+
+    _write_template_sources(mat_dir)
+    print(f'Created empty material "{name}"')
+
+
+def _add_material_from_bin(args, project_path: str) -> str:
+    """
+    Adds a material to the project, based on a compiled .material.bin file.
+    The full material structure is stored inside the project folder, so the
+    project remains self-contained. With the --decompile flag, DXIL shaders
+    are additionally decompiled into readable BGFX SC source files via
+    dxil-spirv and spirv-cross.
+    """
+    name = args.inputs[0] if args.inputs else ""
+
+    material = Material.load_bin_file(args.from_bin)
+    if not name:
+        name = material.name or os.path.basename(args.from_bin).removesuffix(
+            Material.EXTENSION
+        )
+    if not name:
+        raise Exception(
+            "Failed to determine the material name, please specify it explicitly"
+        )
+
+    mat_dir = os.path.join(project_path, name)
+    if os.path.exists(mat_dir):
+        if args.clear:
+            util.clear_dir(mat_dir)
+        else:
+            raise Exception(
+                f'Material folder "{mat_dir}" already exists, use --clear to overwrite it'
+            )
+
+    # Stores the full material structure: material.json, buffers, uniforms and
+    # passes with variants and compiled shaders.
+    material.store(name, project_path)
+
+    if not args.decompile:
+        _write_template_sources(mat_dir)
+        print(f'Added material "{name}"')
+        return name
+
+    # That should keep the project protected legally.
+    if material.encryption != EncryptionType.NONE and not args.decrypt_for_personal_use:
+        print(
+            f"Warning! {material.name} material is encrypted. "
+            "This tool cannot be used to obtain decompiled shader sources."
+        )
+        return name
+
+    # Target platforms for decompilation: DXIL-based Direct3D platforms
+    # present in the material (Direct3D SM 6.x). SM 6.5 is preferred.
+    dxil_platforms = {
+        platform
+        for platform in material.get_platforms()
+        if platform.name.startswith("Direct3D_SM6")
+    }
+    if not dxil_platforms:
+        print(
+            "Warning! Material does not have any Direct3D SM 6.x shaders, "
+            "there is nothing to decompile."
+        )
+        return name
+
+    if args.decompile_platforms:
+        platforms = {ShaderPlatform[name] for name in args.decompile_platforms}
+    elif ShaderPlatform.Direct3D_SM65 in dxil_platforms:
+        platforms = {ShaderPlatform.Direct3D_SM65}
+    else:
+        platforms = dxil_platforms
+
+    try:
+        # Raises an exception with a clear message if tools are not found.
+        dxil_spirv = DxilSpirv(args.dxil_spirv)
+        spirv_cross = SpirvCross(args.spirv_cross)
+    except Exception as e:
+        print(f"Warning! {e}\nSkipping decompilation.")
+        return name
+
+    decompiled = material.decompile_dxil(
+        dxil_spirv, spirv_cross, args.spirv_cross_args, platforms, args.decompile_backend
+    )
+    print(f"Decompiled {len(decompiled)} shaders via dxil-spirv and spirv-cross")
+
+    material_dir = os.path.abspath(mat_dir)
+    for shader_pass, variant_index, shader in decompiled:
+        _store_decompiled_shader(shader_pass, variant_index, shader, material_dir, args.decompile_backend)
+
+    if args.decompile_backend == "dxc":
+        _restore_hlsl_sources(material, material_dir, platforms, args)
+    else:
+        _restore_bgfx_sources(material, material_dir, platforms, args)
+
+    print(f'Added material "{name}" with decompiled shader sources')
+    return name
+
+
+def _has_code(code: str) -> bool:
+    """
+    Checks whether restored shader code contains anything besides the header
+    comment. Restore produces only a comment header if none of the variants
+    of the stage were successfully restored.
+    """
+    stripped = code.lstrip()
+    if stripped.startswith("/*"):
+        end = stripped.find("*/")
+        if end != -1:
+            stripped = stripped[end + 2 :].strip()
+    return bool(stripped)
+
+
+def _restore_hlsl_sources(material: Material, material_dir: str, platforms, args):
+    """
+    Restores per-pass HLSL source files from decompiled DXIL shaders
+    (DXC backend). Compiled with the DXC compiler during project build.
+    """
+    shader_codes = material.restore_shaders(
+        platforms,
+        set(ShaderStage),
+        split_passes=True,
+        merge_stages=False,
+        process_shaders=False,
+        search_timeout=args.timeout,
+    )
+
+    stage_files = {
+        ShaderStage.Fragment: "fragment.hlsl",
+        ShaderStage.Vertex: "vertex.hlsl",
+        ShaderStage.Compute: "compute.hlsl",
+        ShaderStage.Unknown: "unknown.hlsl",
+    }
+
+    file_overwrite = {"default": {"entry_point": "main"}, "passes": {}}
+    for _, stage, shader_pass, code in shader_codes:
+        # Restore may produce empty code if none of the variants of this stage
+        # were successfully decompiled.
+        if not _has_code(code):
+            print(
+                f'Warning! No HLSL code was restored for pass "{shader_pass}" '
+                f"({stage.name}), vanilla compiled shaders will be kept for this stage."
+            )
+            continue
+
+        relative_path = os.path.join("shaders", shader_pass, stage_files[stage])
+        file_path = os.path.join(material_dir, relative_path)
+        os.makedirs(os.path.dirname(file_path), exist_ok=True)
+
+        with open(file_path, "w") as f:
+            f.write(code)
+
+        pass_overwrite = file_overwrite["passes"].setdefault(shader_pass, {})
+        stage_key = stage_files[stage].removesuffix(".hlsl")
+        pass_overwrite[stage_key] = relative_path.replace(os.sep, "/")
+
+    config = {
+        "compiler": {"type": "dxc", "options": []},
+        # Only decompiled platforms are compiled from source files, remaining
+        # platforms use vanilla compiled shaders stored in the passes folder.
+        "supported_platforms": sorted(platform.name for platform in platforms),
+        "file_overwrite": file_overwrite,
+    }
+    with open(os.path.join(material_dir, "config.json"), "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=2)
+
+
+def _restore_bgfx_sources(material: Material, material_dir: str, platforms, args):
+    """
+    Restores per-pass BGFX SC source files from decompiled DXIL shaders
+    (BGFX backend), together with a varying.def.sc file. Compiled with the
+    SHADERC compiler during project build.
+    """
+    # Restores a varying.def.sc file for all material platforms.
+    shaders_dir = os.path.join(material_dir, "shaders")
+    os.makedirs(shaders_dir, exist_ok=True)
+
+    varying = material.restore_varying_def(args.timeout)
+    if varying:
+        with open(os.path.join(shaders_dir, "varying.def.sc"), "w") as f:
+            f.write(varying)
+    else:
+        print(
+            "Warning! Failed to generate varying.def.sc file, "
+            "no input/output definitions were found in the target material."
+        )
+
+    # Restores per-pass BGFX SC source files from decompiled code.
+    shader_codes = material.restore_shaders(
+        platforms,
+        set(ShaderStage),
+        split_passes=True,
+        merge_stages=False,
+        process_shaders=True,
+        search_timeout=args.timeout,
+    )
+
+    stage_files = {
+        ShaderStage.Fragment: "fragment.sc",
+        ShaderStage.Vertex: "vertex.sc",
+        ShaderStage.Compute: "compute.sc",
+        ShaderStage.Unknown: "unknown.sc",
+    }
+
+    file_overwrite = {"default": {"varying": "shaders/varying.def.sc"}, "passes": {}}
+    for _, stage, shader_pass, code in shader_codes:
+        # Restore may produce empty code if none of the variants of this stage
+        # were successfully decompiled.
+        if not _has_code(code):
+            print(
+                f'Warning! No BGFX SC code was restored for pass "{shader_pass}" '
+                f"({stage.name}), vanilla compiled shaders will be kept for this stage."
+            )
+            continue
+
+        relative_path = os.path.join("shaders", shader_pass, stage_files[stage])
+        file_path = os.path.join(material_dir, relative_path)
+        os.makedirs(os.path.dirname(file_path), exist_ok=True)
+
+        with open(file_path, "w") as f:
+            f.write(code)
+
+        pass_overwrite = file_overwrite["passes"].setdefault(shader_pass, {})
+        stage_key = stage_files[stage].removesuffix(".sc")
+        pass_overwrite[stage_key] = relative_path.replace(os.sep, "/")
+
+    config = {
+        "compiler": {"type": "shaderc", "options": []},
+        # Only decompiled platforms are compiled from source files, remaining
+        # platforms use vanilla compiled shaders stored in the passes folder.
+        "supported_platforms": sorted(platform.name for platform in platforms),
+        "file_overwrite": file_overwrite,
+    }
+    with open(os.path.join(material_dir, "config.json"), "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=2)
+
+
 def create_material(args):
-    if args.project_path != "" and not os.path.exists(args.project_path):
-        raise Exception("The path to the project does not exist")
+    project_path = args.project_path
+    if not os.path.isdir(project_path):
+        raise Exception(f'The project path "{project_path}" does not exist')
+
+    names: list[str] = list(args.inputs)
+    if args.from_bin:
+        if len(names) > 1:
+            raise Exception(
+                "Only one material name can be specified when using --from-bin"
+            )
+        name = _add_material_from_bin(args, project_path)
+        names = [name]
+    else:
+        if not names:
+            raise Exception("Material name argument was expected")
+        platforms = _get_project_platforms(project_path)
+        for name in names:
+            _add_empty_material(project_path, name, platforms)
+
+    _register_materials(project_path, names)
 
 class HelpOnErrorParser(argparse.ArgumentParser):
     def error(self, message):
@@ -428,7 +906,7 @@ def main():
     subparsers = parser.add_subparsers(dest="command", required=True, help="Command to use")
 
     # Unpack arguments.
-    group = subparsers.add_parser("unpack", parents=[parent_parser], help="unpack .materian.bin files")
+    group = subparsers.add_parser("unpack", parents=[parent_parser], help="Unpack .material.bin files")
     group.add_argument(
         "--sort-flags",
         action="store_true",
@@ -459,16 +937,39 @@ def main():
     group.add_argument(
         "-d",
         "--decompile-dxil",
-        type=str,
-        help="...",
+        action="store_true",
+        help="Decompile DXIL shaders (Direct3D SM 6.x) into readable source code via dxil-spirv and spirv-cross",
     )
-    group.add_argument("--dxil-spirv", type=str, default=None, help="dxil-spirv decompiler command")
+    group.add_argument(
+        "--decompile-backend",
+        type=str,
+        choices=("dxc", "bgfx"),
+        default="dxc",
+        help=(
+            "Decompilation backend: "
+            '"dxc" produces HLSL sources (for the DXC compiler), '
+            '"bgfx" produces GLSL sources (for the BGFX/SHADERC compiler)'
+        ),
+    )
+    group.add_argument(
+        "--dxil-spirv", type=str, default=None, help="dxil-spirv decompiler command"
+    )
+    group.add_argument(
+        "--spirv-cross", type=str, default=None, help="spirv-cross decompiler command"
+    )
+    group.add_argument(
+        "--spirv-cross-args",
+        type=str,
+        nargs="*",
+        default=[],
+        help="Additional spirv-cross decompiler arguments",
+    )
 
     # Pack arguments.
     group = subparsers.add_parser("pack", parents=[parent_parser], help="Pack the unpacked .material.bin")
 
     # Label arguments.
-    group = subparsers.add_parser("label", parents=[parent_parser], help="...")
+    group = subparsers.add_parser("label", parents=[parent_parser], help="Add a comment with debug information to plain text shaders")
 
     # Restore arguments.
     group = subparsers.add_parser("restore", parents=[parent_parser], help="Try to restore the shader code from .material.bin")
@@ -570,16 +1071,16 @@ def main():
     )
 
     # Info arguments.
-    group = subparsers.add_parser("info", parents=[parent_parser], help="...")
+    group = subparsers.add_parser("info", parents=[parent_parser], help="Display useful information about input materials")
 
     # Clear arguments.
-    group = subparsers.add_parser("clear", parents=[parent_parser], help="...")
+    group = subparsers.add_parser("clear", parents=[parent_parser], help="Clear compiled shaders in materials, while removing encryption")
 
     # Serialize arguments.
-    group = subparsers.add_parser("serialize", parents=[parent_parser], help="...")
+    group = subparsers.add_parser("serialize", parents=[parent_parser], help="Generate minimal .material.json files that can be used as merge source")
 
     # Convert arguments
-    group = subparsers.add_parser("convert", parents=[parent_parser], help="...")
+    group = subparsers.add_parser("convert", parents=[parent_parser], help="Convert between .material.bin file format versions")
     group.add_argument(
         "-v",
         "--version",
@@ -588,45 +1089,110 @@ def main():
         help="Output material format version",
     )
 
-    # Create project arguments
-    group = subparsers.add_parser("create-project", parents=[parent_parser], help="...")
+    # Create project arguments.
+    group = subparsers.add_parser("create", help="Create a shader project")
     group.add_argument(
         "-P",
         "--project-path",
         type=str,
         required=True,
-        help="...",
+        help="Path to the project folder to create",
     )
     group.add_argument(
         "--platforms",
         type=str,
         nargs="*",
-        default=[],
-        help="...",
+        default=["ESSL_310", "Direct3D_SM65"],
+        help="Target platforms of the project (default: ESSL_310 Direct3D_SM65)",
     )
     group.add_argument(
         "--merge-source",
         type=str,
         nargs="*",
         default=[],
-        help="...",
+        help="Paths to vanilla materials or folders with materials, used for merging",
     )
-    #group.add_argument(
-    #    "-p",
-    #    "--project-path",
-    #    type=int,
-    #    required=True,
-    #    help="Output material format version",
-    #)
+    group.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite existing project.json",
+    )
 
-    # Create project materials arguments
-    group = subparsers.add_parser("create-material", parents=[parent_parser], help="...")
+    # Create project materials arguments.
+    group = subparsers.add_parser("create-material", help="Add a material to an existing project")
     group.add_argument(
         "-P",
         "--project-path",
         type=str,
         required=True,
-        help="...",
+        help="Path to the existing project folder",
+    )
+    group.add_argument(
+        "inputs",
+        nargs="*",
+        help="Material names (folder names inside the project)",
+    )
+    group.add_argument(
+        "--from-bin",
+        type=str,
+        default=None,
+        help="Populate the material from a compiled .material.bin file",
+    )
+    group.add_argument(
+        "-d",
+        "--decompile",
+        action="store_true",
+        help=(
+            "With --from-bin: decompile DXIL shaders (Direct3D SM 6.x) into "
+            "readable HLSL or BGFX SC source files via dxil-spirv and spirv-cross"
+        ),
+    )
+    group.add_argument(
+        "--decompile-backend",
+        type=str,
+        choices=("dxc", "bgfx"),
+        default="dxc",
+        help=(
+            "With --decompile: decompilation backend. "
+            '"dxc" produces HLSL sources, compiled with the DXC compiler '
+            '(default), "bgfx" produces BGFX SC sources, compiled with SHADERC'
+        ),
+    )
+    group.add_argument(
+        "--decompile-platforms",
+        type=str,
+        nargs="*",
+        default=[],
+        help="Platforms to decompile (default: Direct3D_SM65 if present)",
+    )
+    group.add_argument(
+        "--dxil-spirv", type=str, default=None, help="dxil-spirv decompiler command"
+    )
+    group.add_argument(
+        "--spirv-cross", type=str, default=None, help="spirv-cross decompiler command"
+    )
+    group.add_argument(
+        "--spirv-cross-args",
+        type=str,
+        nargs="*",
+        default=[],
+        help="Additional spirv-cross decompiler arguments",
+    )
+    group.add_argument(
+        "--timeout",
+        type=float,
+        default=10,
+        help="Maximum time allowed for slow search restoring algorithm, in seconds",
+    )
+    group.add_argument(
+        "--clear",
+        action="store_true",
+        help="Overwrite an existing material folder",
+    )
+    group.add_argument(
+        "--decrypt-for-personal-use",
+        action="store_true",
+        help="Don't use if materials are encrypted",
     )
 
     # Execute command.

@@ -225,8 +225,13 @@ def _compile_bgfx_shader_async(
 
 
 def _get_material_folders(proj_config: ProjectConfig, project_path: str):
-    material_folders: set[pathlib.Path] = set()
     proj_path = pathlib.Path(project_path)
+
+    # Allow building a single material folder directly, without a project.json.
+    if (proj_path / "material.json").is_file():
+        return [proj_path]
+
+    material_folders: set[pathlib.Path] = set()
     for pattern in proj_config.include_patterns:
         for path in proj_path.glob(pattern):
             if path.is_dir() and not any(
@@ -266,6 +271,32 @@ def _validate_glsl_code(
         raise Exception(log) from None
 
 
+def _get_material_platforms(mat_dir: str) -> set[ShaderPlatform]:
+    """
+    Collects shader platforms from the unpacked material folder structure.
+    """
+    platforms: set[ShaderPlatform] = set()
+    passes_dir = os.path.join(mat_dir, "passes")
+    if not os.path.isdir(passes_dir):
+        return platforms
+
+    for entry in os.listdir(passes_dir):
+        pass_path = os.path.join(passes_dir, entry, "pass.json")
+        if not os.path.isfile(pass_path):
+            continue
+
+        with open(pass_path) as f:
+            pass_data: dict = pyjson5.load(f)
+
+        for variant in pass_data.get("variants", []):
+            for shader in variant.get("shaders", []):
+                platform_name = shader.get("platform")
+                if platform_name in ShaderPlatform.__members__:
+                    platforms.add(ShaderPlatform[platform_name])
+
+    return platforms
+
+
 # TODO: switch material_patterns etc to project-relative paths for cleaner API.
 def compile(
     project_path: str,
@@ -299,6 +330,10 @@ def compile(
     proj_config = ProjectConfig()
     proj_config.read_json_file(os.path.join(project_path, "project.json"), profiles)
     project_platforms = set(proj_config.platforms)
+
+    # When a single material folder is built directly, without a project.json,
+    # the material's own platforms are targeted by default.
+    single_material_mode = (pathlib.Path(project_path) / "material.json").is_file()
 
     if material_patterns:
         proj_config.include_patterns = [
@@ -340,6 +375,9 @@ def compile(
         mat_config = MaterialConfig()
         mat_config.read_from_json_file(os.path.join(mat_dir, "config.json"))
 
+        if single_material_mode and not project_platforms:
+            project_platforms = _get_material_platforms(mat_dir)
+
         # Target platforms AND platforms supported by material.
         compilable_platforms = project_platforms.intersection(
             mat_config.supported_platforms
@@ -374,6 +412,10 @@ def compile(
         material.remove_platforms(set(ShaderPlatform).difference(project_platforms))
 
         material.load_unpacked_material(mat_dir)
+
+        # The folder structure may have replaced shader definitions of the
+        # merged material, so compilable platforms need to be added again.
+        material.add_platforms(compilable_platforms)
 
         # Gather shaders for compilation.
         for shader_pass in material.passes:
