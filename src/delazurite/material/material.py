@@ -328,7 +328,7 @@ class Material:
             )
 
     @classmethod
-    def load_bin_file(cls, path: str, platforms_to_skip: list[str]):
+    def load_bin_file(cls, path: str, platforms_to_skip: list[str]=[]):
         """
         Creates a material definition from binary file at specified path.
         """

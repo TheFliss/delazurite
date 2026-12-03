@@ -1,6 +1,8 @@
 import argparse
 import time
 import os
+import sys
+import json
 
 from concurrent.futures import ProcessPoolExecutor
 
@@ -371,10 +373,35 @@ def convert(args):
         with open(os.path.join(args.output, file_name), "wb") as f:
             material.write(f)
 
+def create_project(args):
+    if args.project_path != "" and not os.path.exists(args.project_path):
+        os.makedirs(args.project_path)
+
+    project_config_path = os.path.join(args.project_path, "project.json")
+
+    config_temp = {
+        "base_profile": {
+            "platforms": args.platforms,
+            "merge_source": args.merge_source,
+            "include_patterns": []
+        }
+    }
+
+    with open(project_config_path, "w", encoding="utf-8") as json_file:
+        json.dump(config_temp, json_file, indent=2)
+
+def create_material(args):
+    if args.project_path != "" and not os.path.exists(args.project_path):
+        raise Exception("The path to the project does not exist")
+
+class HelpOnErrorParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_help()
+        print(f"\nError: {message}\n", file=sys.stderr)
+        sys.exit(2)
 
 def main():
-    parser = argparse.ArgumentParser(
-        prog="delazurite",
+    parser = HelpOnErrorParser(
         description="Unofficial shader development tool and reverse engineering for Minecraft: Bedrock Edition with RenderDragon graphics engine",
         epilog="For more information, see documentation at https://veka0.github.io/lazurite/",
     )
@@ -389,44 +416,68 @@ def main():
         "clear": clear,
         "serialize": serialize,
         "convert": convert,
-        # "project",  # not implemented
-        # "config",  # not implemented
+        "create": create_project,
+        "create-material": create_material,
     }
 
     # Common arguments.
-    group = parser.add_argument_group("common arguments")
-    group.add_argument("command", choices=commands.keys(), help="Command to use")
-    group.add_argument("inputs", nargs="*", help="List of inputs")
-    group.add_argument("-o", "--output", type=str, default="", help="Output path")
-    group.add_argument(
-        "--max-workers",
-        type=int,
-        default=0,
-        help="Maximum numbers of cores or processes to use during restore or build commands",
-    )
+    parent_parser = argparse.ArgumentParser(add_help=False)
+    parent_parser.add_argument("inputs", nargs="+", help="List of inputs")
+    parent_parser.add_argument("-o", "--output", type=str, default="", help="Output path")
+
+    subparsers = parser.add_subparsers(dest="command", required=True, help="Command to use")
 
     # Unpack arguments.
-    group = parser.add_argument_group("unpack arguments")
+    group = subparsers.add_parser("unpack", parents=[parent_parser], help="unpack .materian.bin files")
     group.add_argument(
         "--sort-flags",
         action="store_true",
         help="Sorts variants and flags alphabeticaly during unpacking",
     )
     group.add_argument(
-        "--skip-shaders", action="store_true", help="Don't unpack compiled shaders"
+        "--skip-shaders",
+        action="store_true",
+        help="Don't unpack compiled shaders"
     )
     group.add_argument(
-        "--platforms-to-skip", nargs='+', default=[], type=str, help="Don't unpack platform-specific compiled shaders"
+        "--platforms-to-skip",
+        type=str,
+        nargs="*",
+        default=[],
+        help="Don't unpack platform-specific compiled shaders"
     )
     group.add_argument(
-        "--clear", action="store_true", help="Delete an existing output directory"
+        "--clear",
+        action="store_true",
+        help="Delete an existing output directory"
     )
     group.add_argument(
-        "--decrypt-for-personal-use", action="store_true", help="Don't use if materials are encrypted"
+        "--decrypt-for-personal-use",
+        action="store_true",
+        help="Don't use if materials are encrypted"
     )
+    group.add_argument(
+        "-d",
+        "--decompile-dxil",
+        type=str,
+        help="...",
+    )
+    group.add_argument("--dxil-spirv", type=str, default=None, help="dxil-spirv decompiler command")
+
+    # Pack arguments.
+    group = subparsers.add_parser("pack", parents=[parent_parser], help="Pack the unpacked .material.bin")
+
+    # Label arguments.
+    group = subparsers.add_parser("label", parents=[parent_parser], help="...")
 
     # Restore arguments.
-    group = parser.add_argument_group("restore arguments")
+    group = subparsers.add_parser("restore", parents=[parent_parser], help="Try to restore the shader code from .material.bin")
+    group.add_argument(
+        "--max-workers",
+        type=int,
+        default=0,
+        help="Maximum numbers of cores or processes to use during restore or build commands",
+    )
     group.add_argument(
         "--no-processing",
         action="store_true",
@@ -453,7 +504,7 @@ def main():
     # cli_parser.add_argument("--platforms", default=["essl_310"], nargs="*")
 
     # Build arguments.
-    group = parser.add_argument_group("build arguments")
+    group = subparsers.add_parser("build", parents=[parent_parser], help="Build the project")
     group.add_argument(
         "-p",
         "--profile",
@@ -486,6 +537,12 @@ def main():
         help="Additional defines, passed to shader compiler",
     )
     group.add_argument(
+        "--max-workers",
+        type=int,
+        default=0,
+        help="Maximum numbers of cores or processes to use during restore or build commands",
+    )
+    group.add_argument(
         "--shaderc", type=str, default=None, help="SHADERC compiler command"
     )
     group.add_argument("--dxc", type=str, default=None, help="DXC compiler command")
@@ -512,14 +569,64 @@ def main():
         "--glslang", type=str, default=None, help="glslang validator command"
     )
 
+    # Info arguments.
+    group = subparsers.add_parser("info", parents=[parent_parser], help="...")
+
+    # Clear arguments.
+    group = subparsers.add_parser("clear", parents=[parent_parser], help="...")
+
+    # Serialize arguments.
+    group = subparsers.add_parser("serialize", parents=[parent_parser], help="...")
+
     # Convert arguments
-    group = parser.add_argument_group("convert arguments")
+    group = subparsers.add_parser("convert", parents=[parent_parser], help="...")
     group.add_argument(
         "-v",
         "--version",
         type=int,
         default=Material.LATEST_VERSION,
         help="Output material format version",
+    )
+
+    # Create project arguments
+    group = subparsers.add_parser("create-project", parents=[parent_parser], help="...")
+    group.add_argument(
+        "-P",
+        "--project-path",
+        type=str,
+        required=True,
+        help="...",
+    )
+    group.add_argument(
+        "--platforms",
+        type=str,
+        nargs="*",
+        default=[],
+        help="...",
+    )
+    group.add_argument(
+        "--merge-source",
+        type=str,
+        nargs="*",
+        default=[],
+        help="...",
+    )
+    #group.add_argument(
+    #    "-p",
+    #    "--project-path",
+    #    type=int,
+    #    required=True,
+    #    help="Output material format version",
+    #)
+
+    # Create project materials arguments
+    group = subparsers.add_parser("create-material", parents=[parent_parser], help="...")
+    group.add_argument(
+        "-P",
+        "--project-path",
+        type=str,
+        required=True,
+        help="...",
     )
 
     # Execute command.
