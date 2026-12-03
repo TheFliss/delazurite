@@ -27,18 +27,27 @@ Here is a cheatsheet of what each command does
 | [**build**](commands.md#build)         | Compiles all materials and shaders in a project                                                              |
 | [**info**](commands.md#info)           | Displays useful information about input material                                                             |
 | [**serialize**](commands.md#serialize) | Generates minimal json from material bin files that can be used as [merge source](project.md#profile-schema) |
+| [**create**](commands.md#create)       | Creates a shader project                                                                                     |
+| [**create-material**](commands.md#create-material) | Adds a material to an existing project (empty template or from a compiled material)               |
 
 ## unpack
 
 ```sh
-lazurite unpack [MATERIALS ...] [--sort-flags] [--skip-shaders] [-o OUTPUT]
+delazurite unpack [MATERIALS ...] [--sort-flags] [--skip-shaders] [--platforms-to-skip [PLATFORMS ...]] [--clear] [-d] [--decompile-backend dxc|bgfx] [--dxil-spirv COMMAND] [--spirv-cross COMMAND] [-o OUTPUT]
 ```
 
-| Argument         | Description                                     | Default           |
-| ---------------- | ----------------------------------------------- | ----------------- |
-| `--sort-flags`   | Sorts variants and flags alphabeticaly          |                   |
-| `--skip-shaders` | Don't unpack compiled shaders                   |                   |
-| `-o` `--output`  | Output folder, where materials will be unpacked | current directory |
+| Argument                    | Description                                                                                          | Default           |
+| --------------------------- | ---------------------------------------------------------------------------------------------------- | ----------------- |
+| `--sort-flags`              | Sorts variants and flags alphabeticaly                                                               |                   |
+| `--skip-shaders`            | Don't unpack compiled shaders                                                                        |                   |
+| `--platforms-to-skip`       | Don't unpack platform-specific compiled shaders                                                      |                   |
+| `--clear`                   | Delete an existing output directory                                                                  |                   |
+| `-d` `--decompile-dxil`     | Decompile DXIL shaders (Direct3D SM 6.x) into readable source code via dxil-spirv and spirv-cross    |                   |
+| `--decompile-backend`       | Decompilation backend: `dxc` produces HLSL (for the DXC compiler), `bgfx` produces GLSL (for SHADERC) | `dxc`             |
+| `--dxil-spirv`              | dxil-spirv translator command                                                                        | Tries `./dxil-spirv`, then `dxil-spirv` |
+| `--spirv-cross`             | spirv-cross decompiler command                                                                       | Tries `./spirv-cross`, then `spirv-cross` |
+| `--spirv-cross-args`        | Additional spirv-cross arguments                                                                     |                   |
+| `-o` `--output`             | Output folder, where materials will be unpacked                                                       | current directory |
 
 !!!warning
 
@@ -53,10 +62,37 @@ material format.
 Example usage
 
 ```sh
-lazurite unpack Actor.bin folderWithMaterials/ RenderChunk.bin --sort-flags -o outputFolder/
+delazurite unpack Actor.bin folderWithMaterials/ RenderChunk.bin --sort-flags -o outputFolder/
 ```
 
 This command will unpack `Actor.bin`, `RenderChunk.bin` and all materials in `folderWithMaterials/` into the `outputFolder/` while sorting their variants and flags.
+
+### Decompiling DXIL shaders
+
+With the `-d`/`--decompile-dxil` argument, shaders of DXIL platforms (Direct3D SM 6.x) are additionally decompiled into readable
+source code with [dxil-spirv](https://github.com/HansKristian-Work/dxil-spirv) and [spirv-cross](https://github.com/KhronosGroup/SPIRV-Cross).
+Legacy shaders (Direct3D SM 4.x/5.x) are skipped. Every successfully decompiled shader is stored next to its compiled version as
+`<index>.<platform>.<stage>.decompiled.hlsl` (or `.glsl` for the `bgfx` backend) inside the corresponding pass folder.
+
+Two decompilation backends are available:
+
+| Backend | Output          | Intended compiler |
+| ------- | --------------- | ----------------- |
+| `dxc`   | HLSL sources    | DXC               |
+| `bgfx`  | GLSL sources    | SHADERC (BGFX)    |
+
+Example usage
+
+```sh
+delazurite unpack RenderChunk.26_44.material.bin -d --decompile-backend dxc -o outputFolder/
+```
+
+This command will unpack `RenderChunk.26_44.material.bin` into `outputFolder/`, decompiling all Direct3D SM 6.x shaders into HLSL files.
+
+!!!tip "Custom decompiler forks"
+
+    If you have custom builds of dxil-spirv or spirv-cross, pass them via `--dxil-spirv` and `--spirv-cross` arguments.
+    Extra spirv-cross options can be provided with `--spirv-cross-args`.
 
 ## pack
 
@@ -352,6 +388,16 @@ save the compiled materials in the `output/` folder
     LD_LIBRARY_PATH=~/ lazurite build --shaderc ~/new/path/to/shaderc myAwesomeShader/
     ```
 
+!!!tip "Building a single material"
+
+    Apart from projects, the build command accepts a path to a single unpacked material folder (a folder with a `material.json` file
+    inside). In that case the material's own platforms are targeted by default, which makes it possible to build a single material
+    without creating a project:
+
+    ```sh
+    lazurite build MyMaterialFolder/ -o outputFolder/
+    ```
+
 ## info
 
 ```sh
@@ -481,3 +527,113 @@ lazurite serialize RenderChunk.material.bin folderWithMaterials/ -o outputFolder
 
 This command will generate json files for `RenderChunk.material.bin` and all materials from `folderWithMaterials/`
 and save them in the `outputFolder/`.
+
+## create
+
+```sh
+delazurite create -P PROJECT_PATH [--platforms [PLATFORMS ...]] [--merge-source [PATHS ...]] [--force]
+```
+
+| Argument         | Description                                                          | Default                  |
+| ---------------- | -------------------------------------------------------------------- | ------------------------ |
+| `-P` `--project-path` | Path to the project folder to create                            |                          |
+| `--platforms`    | Target platforms of the project                                      | `ESSL_310 Direct3D_SM65` |
+| `--merge-source` | Paths to vanilla materials or folders with materials, used for merging |                        |
+| `--force`        | Overwrite existing project.json                                      |                          |
+
+Creates a project folder with a `project.json` config. Newly created projects have an empty `include_patterns` list, materials
+are added to it automatically by the [create-material](commands.md#create-material) command. See [projects documentation](project.md)
+for more details about the project format.
+
+Example usage
+
+```sh
+delazurite create -P projects/myShader/ --platforms ESSL_310 Direct3D_SM65 --merge-source ../../vanilla/
+```
+
+This command will create a project in `projects/myShader/` targeting `ESSL_310` and `Direct3D_SM65` platforms, with vanilla materials
+in `../../vanilla/` as merge source.
+
+## create-material
+
+```sh
+delazurite create-material -P PROJECT_PATH [NAMES ...] [--from-bin FILE] [-d] [--decompile-backend dxc|bgfx] [--decompile-platforms [PLATFORMS ...]] [--dxil-spirv COMMAND] [--spirv-cross COMMAND] [--timeout SECONDS] [--clear]
+```
+
+| Argument                  | Description                                                                                                             | Default                            |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| `-P` `--project-path`     | Path to the existing project folder                                                                                      |                                    |
+| `NAMES ...`               | Material names (folder names inside the project)                                                                         |                                    |
+| `--from-bin`              | Populate the material from a compiled `.material.bin` file                                                               |                                    |
+| `-d` `--decompile`        | With `--from-bin`: decompile DXIL shaders (Direct3D SM 6.x) into readable source files via dxil-spirv and spirv-cross    |                                    |
+| `--decompile-backend`     | With `--decompile`: `dxc` produces HLSL sources (compiled with DXC), `bgfx` produces BGFX SC sources (compiled with SHADERC) | `dxc`                          |
+| `--decompile-platforms`   | Platforms to decompile                                                                                                   | `Direct3D_SM65` if present         |
+| `--dxil-spirv`            | dxil-spirv translator command                                                                                            | Tries `./dxil-spirv`, then `dxil-spirv` |
+| `--spirv-cross`           | spirv-cross decompiler command                                                                                           | Tries `./spirv-cross`, then `spirv-cross` |
+| `--spirv-cross-args`      | Additional spirv-cross arguments                                                                                         |                                    |
+| `--timeout`               | Maximum time allowed for slow search restoring algorithm, in seconds                                                     | 10                                 |
+| `--clear`                 | Overwrite an existing material folder                                                                                    |                                    |
+
+Adds materials to an existing project. There are two ways to use this command:
+
+### Empty material template
+
+```sh
+delazurite create-material -P projects/myShader/ MyNewMaterial
+```
+
+Creates an empty material folder for creating a shader from scratch:
+
+```
+MyNewMaterial/
+├─ material.json
+├─ config.json
+├─ passes/Opaque/
+│  ├─ pass.json
+│  └─ (empty shader stubs, required for the folder structure)
+└─ shaders/
+   ├─ fragment.sc
+   ├─ vertex.sc
+   └─ varying.def.sc
+```
+
+The template contains a minimal valid `Opaque` pass with shader definitions for each platform targeted by the project
+(taken from the `platforms` property of the project `base_profile`) and compilable shader source stubs. Shader definitions,
+passes, uniforms and buffers can be further edited by hand, see [material format](material.md) for details.
+
+### Material from a compiled material.bin
+
+```sh
+delazurite create-material -P projects/myShader/ RenderChunk --from-bin RenderChunk.26_44.material.bin --decompile
+```
+
+Adds a material to the project based on a compiled `material.bin` file. The full material structure (material.json, buffers,
+uniforms and passes with variants) is stored inside the project folder, so the project remains self-contained and does not
+require any merge source. The compiled vanilla shaders are kept as well, they are reused for platforms that are not compiled
+from source files.
+
+With the `-d`/`--decompile` argument, DXIL shaders (Direct3D SM 6.x) are additionally decompiled and restored into per-pass
+source files:
+
+```
+RenderChunk/
+├─ material.json
+├─ config.json
+├─ passes/
+│  └─ ... (vanilla pass definitions, compiled shaders and .decompiled.hlsl/.glsl files)
+└─ shaders/
+   ├─ varying.def.sc                  (bgfx backend only)
+   ├─ <PassName>/vertex.hlsl/.sc
+   └─ <PassName>/fragment.hlsl/.sc
+```
+
+Variants are combined into a single source file per pass and stage using the same restoring algorithm as the [restore](commands.md#restore)
+command, with flag macros used as conditionals. The generated `config.json` restricts source compilation to the decompiled platforms,
+remaining platforms use the stored vanilla compiled shaders. If none of the variants of a stage were decompiled successfully,
+the source file is not generated and vanilla shaders are kept for that stage.
+
+!!!tip "Recompiling HLSL sources"
+
+    HLSL sources produced by the `dxc` backend are compiled with the DXC compiler during [build](commands.md#build), which
+    reproduces vanilla Direct3D SM 6.x shaders (DXBC containers with DXIL bitcode). Note that DXC on Linux requires
+    `LD_LIBRARY_PATH` to point to the folder with `libdxcompiler.so`, see the build command notes.

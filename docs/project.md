@@ -8,6 +8,32 @@ Projects in lazurite are compiled using the [build](commands.md#build) command.
 
     You need a shader compiler executable in order to compile shaders from source code. See [build](commands.md#build) command for details about available compilers.
 
+## Creating a project
+
+A project skeleton can be created with the [create](commands.md#create) command:
+
+```sh
+delazurite create -P myProject/ --platforms ESSL_310 Direct3D_SM65
+```
+
+Materials are added to the project with the [create-material](commands.md#create-material) command. It can create an empty material
+template for creating a shader from scratch:
+
+```sh
+delazurite create-material -P myProject/ MyNewMaterial
+```
+
+Or add a material based on a compiled `material.bin` file, optionally decompiling its Direct3D SM 6.x shaders into readable
+HLSL (for the DXC compiler) or BGFX SC (for SHADERC) sources:
+
+```sh
+delazurite create-material -P myProject/ RenderChunk --from-bin RenderChunk.26_44.material.bin --decompile
+```
+
+Materials created this way are automatically added to the `include_patterns` list of the project `base_profile`, so they are
+picked up by the [build](commands.md#build) command. Note that if you edit `project.json` manually, comments (if any) are lost
+on the next `create-material` call, since the config is re-serialized.
+
 ## Project file structure
 
 Project is a folder that may contain `project.json` and unpacked materials (see [material format](material.md)). Each material can also additionally contain `config.json` and `shaders/` folder with shader source code (can be changed in `config.json`).
