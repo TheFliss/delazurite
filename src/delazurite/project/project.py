@@ -419,16 +419,25 @@ def compile(
 
         # Gather shaders for compilation.
         for shader_pass in material.passes:
-            for variant in shader_pass.variants:
+            for variant_index, variant in enumerate(shader_pass.variants):
+                file_overwrite = mat_config.file_overwrite_pass.get(
+                    shader_pass.name, mat_config.file_overwrite_default
+                )
+                variant_overwrite = file_overwrite.get_variant_overwrite(
+                    variant_index, variant.flags
+                )
+                if variant_overwrite is not None:
+                    file_overwrite = variant_overwrite
+
                 for shader in variant.shaders:
                     if shader.platform not in compilable_platforms:
                         continue
 
-                    file_overwrite = mat_config.file_overwrite_pass.get(
-                        shader_pass.name, mat_config.file_overwrite_default
-                    )
                     code_path = os.path.normpath(
-                        os.path.join(mat_dir, file_overwrite.get_stage(shader.stage))
+                        os.path.join(
+                            mat_dir,
+                            file_overwrite.get_stage(shader.stage, shader.platform.name),
+                        )
                     )
                     if not os.path.isfile(code_path):
                         continue

@@ -19,6 +19,10 @@ from delazurite.material.shader_pass import Pass
 from delazurite.material.shader_pass.variant import Variant
 from delazurite.material.shader_pass.shader_definition import ShaderDefinition
 from delazurite.decompiler.dxil_decompiler import DxilSpirv, SpirvCross
+from delazurite.decompiler.macro_decompiler.macro_decompiler import (
+    InputVariant,
+    restore_code,
+)
 
 
 def list_packed_materials(args) -> list[str]:
@@ -730,11 +734,7 @@ def _add_material_from_bin(args, project_path: str) -> str:
         else:
             _restore_bgfx_sources(material, material_dir, platforms, args)
     else:
-        print(
-            "Vanilla compiled shaders will be used on build. Pass -r/--restore "
-            "to also restore merged shader sources (shaders/<pass>/) and "
-            "generate config.json, so the decompiled shaders are compiled instead."
-        )
+        _restore_variant_sources(material, material_dir, platforms, args)
 
     print(f'Added material "{name}" with decompiled shader sources')
     return name
@@ -820,6 +820,8 @@ def _restore_bgfx_sources(material: Material, material_dir: str, platforms, args
 
     varying = material.restore_varying_def(args.timeout)
     if varying:
+        if not varying.endswith("\n"):
+            varying += "\n"
         with open(os.path.join(shaders_dir, "varying.def.sc"), "w") as f:
             f.write(varying)
     else:
@@ -882,6 +884,203 @@ def _restore_bgfx_sources(material: Material, material_dir: str, platforms, args
     }
     with open(os.path.join(material_dir, "config.json"), "w", encoding="utf-8") as f:
         json.dump(config, f, indent=2)
+
+
+STAGE_FILE_KEYS = {
+    ShaderStage.Fragment: "fragment",
+    ShaderStage.Vertex: "vertex",
+    ShaderStage.Compute: "compute",
+    ShaderStage.Unknown: "unknown",
+}
+
+
+def _restore_variant_sources(material: Material, material_dir: str, platforms, args):
+    """
+    Restores a separate source file for every shader variant from decompiled
+    DXIL shaders and generates config.json, which maps each variant to its
+    own file. Passes with a single variant get plain per-stage file entries
+    (old config format), passes with multiple variants get a "variants"
+    section, so old configs keep working with the new patch.
+    """
+    backend = args.decompile_backend
+    process_shaders = backend == "bgfx"
+    extension = "hlsl" if backend == "dxc" else "sc"
+
+    shaders_dir = os.path.join(material_dir, "shaders")
+    os.makedirs(shaders_dir, exist_ok=True)
+
+    if process_shaders:
+        varying = material.restore_varying_def(args.timeout)
+        if varying:
+            if not varying.endswith("\n"):
+                varying += "\n"
+            with open(os.path.join(shaders_dir, "varying.def.sc"), "w") as f:
+                f.write(varying)
+        else:
+            print(
+                "Warning! Failed to generate varying.def.sc file, "
+                "no input/output definitions were found in the target material."
+            )
+
+    # Collects decompiled shader code per pass, variant and stage. Variants
+    # and stages without decompiled code are not referenced in the config,
+    # so they keep vanilla compiled shaders on build.
+    decompiled: dict[tuple[str, int], dict[ShaderStage, dict[str, str]]] = {}
+    variant_flags: dict[tuple[str, int], dict[str, str]] = {}
+    variant_counts: dict[str, int] = {}
+
+    for shader_pass in material.passes:
+        variant_counts[shader_pass.name] = len(shader_pass.variants)
+        for variant_index, variant in enumerate(shader_pass.variants):
+            for shader in variant.shaders:
+                if shader.platform not in platforms:
+                    continue
+
+                try:
+                    code = shader.bgfx_shader.shader_bytes.decode()
+                except UnicodeDecodeError:
+                    continue
+
+                key = (shader_pass.name, variant_index)
+                stage_codes = decompiled.setdefault(key, {})
+                stage_codes.setdefault(shader.stage, {})[shader.platform.name] = code
+                variant_flags[key] = variant.flags
+
+    file_overwrite_passes: dict[str, dict] = {}
+    restored_count = 0
+    multi_platform = len(platforms) > 1
+
+    for shader_pass in material.passes:
+        pass_name = shader_pass.name
+        pass_entries: dict[int, dict] = {}
+
+        for variant_index in range(variant_counts[pass_name]):
+            stage_codes = decompiled.get((pass_name, variant_index), {})
+            if not stage_codes:
+                continue
+
+            flags = variant_flags.get((pass_name, variant_index), {})
+            variant_entry: dict = {}
+
+            for stage in sorted(stage_codes, key=lambda x: x.name):
+                stage_key = STAGE_FILE_KEYS[stage]
+                platform_codes = stage_codes[stage]
+
+                for platform_name, code in platform_codes.items():
+                    input_flags = {("f_" + k): v for k, v in flags.items()}
+                    _, restored_code = restore_code(
+                        [InputVariant(input_flags, code)],
+                        process_shaders=process_shaders,
+                        search_timeout=args.timeout,
+                    )
+
+                    comment_data: dict[str, list[str]] = {
+                        "Pass": [pass_name],
+                        "Variant": [
+                            f"#{variant_index}"
+                            + (
+                                ": "
+                                + ", ".join(
+                                    f"{k}={v}" for k, v in sorted(flags.items())
+                                )
+                                if flags
+                                else ""
+                            )
+                        ],
+                    }
+                    if material.buffers:
+                        buffers = material.buffers.copy()
+                        buffers.sort(key=lambda b: b.name)
+                        comment_data["Buffers"] = [
+                            b.format_to_glsl() for b in buffers
+                        ]
+                    if material.uniforms:
+                        uniforms = material.uniforms.copy()
+                        uniforms.sort(key=lambda u: u.name)
+                        comment_data["Uniforms"] = [
+                            u.format_to_glsl() for u in uniforms
+                        ]
+
+                    restored_code = util.insert_header_comment(
+                        restored_code,
+                        util.generate_shader_header_comment(comment_data),
+                    )
+
+                    # Passes with a single variant and materials with a single
+                    # decompiled platform get clean file names, everything
+                    # else gets an index (and platform) prefix.
+                    file_name = ""
+                    if variant_counts[pass_name] > 1:
+                        file_name += f"{variant_index}."
+                    if multi_platform:
+                        file_name += f"{platform_name}."
+                    file_name += f"{stage_key}.{extension}"
+
+                    relative_path = os.path.join("shaders", pass_name, file_name)
+                    file_path = os.path.join(material_dir, relative_path)
+                    os.makedirs(os.path.dirname(file_path), exist_ok=True)
+
+                    with open(file_path, "w") as f:
+                        f.write(restored_code)
+
+                    restored_count += 1
+                    relative_path = relative_path.replace(os.sep, "/")
+
+                    if multi_platform:
+                        variant_entry.setdefault("platforms", {}).setdefault(
+                            platform_name, {}
+                        )[stage_key] = relative_path
+                    else:
+                        variant_entry[stage_key] = relative_path
+
+            if variant_entry:
+                pass_entries[variant_index] = variant_entry
+
+        if not pass_entries:
+            continue
+
+        if variant_counts[pass_name] == 1:
+            # There is no point in a variants section for a single variant,
+            # plain per-stage entries are used instead (old config format).
+            file_overwrite_passes[pass_name] = pass_entries[0]
+        else:
+            file_overwrite_passes[pass_name] = {
+                "variants": {
+                    str(index): pass_entries[index]
+                    for index in sorted(pass_entries)
+                }
+            }
+
+    if backend == "dxc":
+        default_overwrite = {"entry_point": "main"}
+        # Only decompiled platforms are compiled from source files, remaining
+        # platforms use vanilla compiled shaders stored in the passes folder.
+        supported_platforms = sorted(platform.name for platform in platforms)
+    else:
+        default_overwrite = {"varying": "shaders/varying.def.sc"}
+        # Restored BGFX SC sources are compiled for the non-Direct3D platforms
+        # (ESSL, GLSL, etc.) that are enabled in the project.
+        supported_platforms = sorted(
+            platform.name
+            for platform in set(ShaderPlatform)
+            if not platform.name.startswith("Direct3D")
+        )
+
+    config = {
+        "compiler": {"type": "dxc" if backend == "dxc" else "shaderc", "options": []},
+        "supported_platforms": supported_platforms,
+        "file_overwrite": {
+            "default": default_overwrite,
+            "passes": file_overwrite_passes,
+        },
+    }
+    with open(os.path.join(material_dir, "config.json"), "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=2)
+
+    print(
+        f"Restored {restored_count} per-variant shader sources "
+        "into the shaders folder"
+    )
 
 
 def create_material(args):
@@ -1196,8 +1395,10 @@ def main():
         action="store_true",
         help=(
             "With --from-bin: decompile DXIL shaders (Direct3D SM 6.x) into "
-            "readable HLSL or BGFX SC source files via dxil-spirv and spirv-cross. "
-            "Use -r/--restore to also restore merged shader sources for compilation"
+            "readable source files (one file per variant) in the shaders folder "
+            "and generate config.json, so the decompiled shaders are compiled "
+            "on build. Use -r/--restore to merge variants into single files "
+            "with macro conditionals instead"
         ),
     )
     group.add_argument(
@@ -1205,10 +1406,10 @@ def main():
         "--restore",
         action="store_true",
         help=(
-            "With --decompile: restore merged shader sources (shaders/<pass>/) and "
-            "generate config.json, so the decompiled shaders are compiled on build. "
-            "Without it, only per-variant decompiled files are stored and the "
-            "material keeps vanilla compiled shaders"
+            "With --decompile: restore merged shader sources (one file per "
+            "pass and stage, variants combined into macro conditionals) "
+            "instead of per-variant files. Not always needed: per-variant "
+            "files are compiled correctly without it"
         ),
     )
     group.add_argument(

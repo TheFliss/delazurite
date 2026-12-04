@@ -61,10 +61,16 @@ def make_hashable_flags(d: ShaderFlags) -> HashableFlags:
 class VariablesDefinition:
     global_variables: dict[HashableFlags, list[CodeLineVariables]]
     functions: dict[FunctionName, dict[HashableFlags, list[CodeLineVariables]]]
+    # Function/struct definition names can contain variable names (for
+    # example "struct _10"), which are renamed during the variable resolution.
+    # This table stores the variable object of every function name, so the
+    # function table keys can be renamed in sync with the code later.
+    function_variables: dict[FunctionName, ShaderVariable | None]
 
     def __init__(self):
         self.global_variables = {}
         self.functions = {}
+        self.function_variables = {}
 
 
 def inline_buffers(code: str):
@@ -165,6 +171,19 @@ def process_stuff(shader_permutations: list[ShaderPermutation]):
         _update_variable_mapping(
             permutation_list[0].code, global_variable_mapping, permutation_ref
         )
+
+        # Store the variable objects of the function/struct definition names,
+        # so that their keys can be renamed in sync with the code after the
+        # variable resolution (see resolve_variables).
+        for func_name in permutation_list[0].functions:
+            if func_name in variable_definition.function_variables:
+                continue
+            name_match = re.search(VARIABLE_NAME_PATTERN, func_name)
+            variable_definition.function_variables[func_name] = (
+                global_variable_mapping.get(name_match.group(), None)
+                if name_match is not None
+                else None
+            )
 
         global_variables = _gen_per_line_variables(
             permutation_list[0].code, global_variable_mapping
@@ -1051,6 +1070,10 @@ class VariableGraph:
             for variable in group:
                 variable_map[variable.variable_ref] = new_variable_ref
 
+        # Saved, so that variables can be looked up by their pre-merge
+        # references after the resolution (see resolve_variables).
+        self.variable_map = variable_map
+
         list_of_lines = list(self._shader.function_lines.values())
         list_of_lines.append(self._shader.lines)
 
@@ -1390,5 +1413,19 @@ def resolve_variables(
                 var = var_list[0]
                 line.code = line.code.replace("|||VARIABLE|||", var.name, 1)
             func.lines.append(line.code)
+
+    # Function/struct definition names contain variable names, which were
+    # renamed during the resolution above (for example "struct _10" becomes
+    # "struct var_f3a74"). Rename the function table keys accordingly,
+    # otherwise the definition name markers in the assembled code won't match
+    # the table keys and the definitions won't be inserted.
+    for old_name, variable in variable_definition.function_variables.items():
+        if variable is None or old_name not in diffed_shader.functions:
+            continue
+
+        merged_variable = graph.variable_map.get(variable, variable)
+        new_name = re.sub(VARIABLE_NAME_PATTERN, merged_variable.name, old_name, count=1)
+        if new_name != old_name:
+            diffed_shader.functions[new_name] = diffed_shader.functions.pop(old_name)
 
     # return processed_shader
