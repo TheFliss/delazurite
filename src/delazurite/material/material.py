@@ -696,11 +696,14 @@ class Material:
         spirv_cross_args: list[str] | None = None,
         platforms: set[ShaderPlatform] | None = None,
         backend: str = "bgfx",
+        dxil_spirv_args: list[str] | None = None,
     ) -> list[tuple["Pass", int, "ShaderDefinition"]]:
         """
         Attempts to decompile compiled shaders of DXIL platforms (Direct3D SM 6.x)
         into HLSL ("dxc" backend) or GLSL ("bgfx" backend) source code, using
-        dxil-spirv and spirv-cross tools.
+        dxil-spirv and spirv-cross tools. The `dxil_spirv_args` and
+        `spirv_cross_args` arguments are passed to the respective tools as
+        additional command line options.
 
         Decompiled code replaces compiled shader bytes in-place, so that it can
         be stored to files or restored with the standard restore pipeline.
@@ -728,6 +731,7 @@ class Material:
                             spirv_cross,
                             spirv_cross_args,
                             hlsl=(backend == "dxc"),
+                            dxil_spirv_args=dxil_spirv_args,
                         )
                     except Exception as e:
                         print(

@@ -96,8 +96,11 @@ class DxilSpirv:
         if result.returncode and not result.stdout and not result.stderr:
             raise Exception(f"Error! dxil-spirv executable is not working: {path}")
 
-    def translate(self, input_path: str, output_path: str):
-        args = [self.dxil_spirv_path, input_path, "--output", output_path]
+    def translate(self, input_path: str, output_path: str, options: list[str] | None = None):
+        if options is None:
+            options = []
+
+        args = [self.dxil_spirv_path, input_path, *options, "--output", output_path]
 
         result = subprocess.run(args, capture_output=True)
 
@@ -209,12 +212,14 @@ def decompile_dxbc(
     spirv_cross: SpirvCross,
     spirv_cross_args: list[str] | None = None,
     hlsl: bool = False,
+    dxil_spirv_args: list[str] | None = None,
 ) -> str | None:
     """
     Attempts to decompile a single compiled shader (DXBC container with DXIL
     bitcode) into HLSL (with `hlsl=True`, for the DXC backend) or GLSL (with
     `hlsl=False`, for the BGFX backend) source code, using dxil-spirv and
-    spirv-cross tools.
+    spirv-cross tools. The `dxil_spirv_args` and `spirv_cross_args` arguments
+    are passed to the respective tools as additional command line options.
 
     Returns None if provided shader bytes are not a DXBC container with DXIL
     bitcode (for example, legacy SM 4.x/5.x bytecode), otherwise returns
@@ -225,13 +230,15 @@ def decompile_dxbc(
 
     if spirv_cross_args is None:
         spirv_cross_args = []
+    if dxil_spirv_args is None:
+        dxil_spirv_args = []
 
     with CustomTempFile(suffix=".dxbc") as input_file:
         input_file.write(shader_bytes)
         input_file.close()
 
         with CustomTempFile() as spirv_file:
-            dxil_spirv.translate(input_file.name, spirv_file.name)
+            dxil_spirv.translate(input_file.name, spirv_file.name, dxil_spirv_args)
             spirv_file.close()
 
             with CustomTempFile(suffix=".hlsl" if hlsl else ".glsl") as output_file:

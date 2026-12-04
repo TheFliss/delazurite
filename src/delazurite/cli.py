@@ -3,6 +3,7 @@ import time
 import os
 import sys
 import json
+import shlex
 
 import pyjson5
 from concurrent.futures import ProcessPoolExecutor
@@ -64,6 +65,17 @@ def list_unpacked_materials(args):
     return material_folders
 
 
+def _split_tool_args(value: str) -> list[str]:
+    """
+    Splits a string of additional decompiler arguments using shell-like rules
+    (quotes are respected). Arguments starting with a dash must be passed in
+    a single quoted string after the equals sign, for example:
+
+    --spirv-cross-args="--shader-model 62 --hlsl-16-bit-types"
+    """
+    return shlex.split(value)
+
+
 def unpack(args):
     if args.output != "" and not os.path.exists(args.output):
         os.makedirs(args.output)
@@ -107,7 +119,11 @@ def unpack(args):
             material_dir = os.path.abspath(os.path.join(args.output, material_name))
 
             decompiled = material.decompile_dxil(
-                dxil_spirv, spirv_cross, args.spirv_cross_args, backend=args.decompile_backend
+                dxil_spirv,
+                spirv_cross,
+                _split_tool_args(args.spirv_cross_args),
+                backend=args.decompile_backend,
+                dxil_spirv_args=_split_tool_args(args.dxil_spirv_args),
             )
             for shader_pass, variant_index, shader in decompiled:
                 _store_decompiled_shader(
@@ -695,7 +711,12 @@ def _add_material_from_bin(args, project_path: str) -> str:
         return name
 
     decompiled = material.decompile_dxil(
-        dxil_spirv, spirv_cross, args.spirv_cross_args, platforms, args.decompile_backend
+        dxil_spirv,
+        spirv_cross,
+        _split_tool_args(args.spirv_cross_args),
+        platforms,
+        args.decompile_backend,
+        dxil_spirv_args=_split_tool_args(args.dxil_spirv_args),
     )
     print(f"Decompiled {len(decompiled)} shaders via dxil-spirv and spirv-cross")
 
@@ -703,10 +724,17 @@ def _add_material_from_bin(args, project_path: str) -> str:
     for shader_pass, variant_index, shader in decompiled:
         _store_decompiled_shader(shader_pass, variant_index, shader, material_dir, args.decompile_backend)
 
-    if args.decompile_backend == "dxc":
-        _restore_hlsl_sources(material, material_dir, platforms, args)
+    if args.restore:
+        if args.decompile_backend == "dxc":
+            _restore_hlsl_sources(material, material_dir, platforms, args)
+        else:
+            _restore_bgfx_sources(material, material_dir, platforms, args)
     else:
-        _restore_bgfx_sources(material, material_dir, platforms, args)
+        print(
+            "Vanilla compiled shaders will be used on build. Pass -r/--restore "
+            "to also restore merged shader sources (shaders/<pass>/) and "
+            "generate config.json, so the decompiled shaders are compiled instead."
+        )
 
     print(f'Added material "{name}" with decompiled shader sources')
     return name
@@ -841,9 +869,15 @@ def _restore_bgfx_sources(material: Material, material_dir: str, platforms, args
 
     config = {
         "compiler": {"type": "shaderc", "options": []},
-        # Only decompiled platforms are compiled from source files, remaining
-        # platforms use vanilla compiled shaders stored in the passes folder.
-        "supported_platforms": sorted(platform.name for platform in platforms),
+        # Restored BGFX SC sources are compiled for the non-Direct3D platforms
+        # (ESSL, GLSL, etc.) that are enabled in the project. Direct3D
+        # platforms keep vanilla compiled shaders stored in the passes folder,
+        # as compiling them from BGFX SC requires the DXC toolchain.
+        "supported_platforms": sorted(
+            platform.name
+            for platform in set(ShaderPlatform)
+            if not platform.name.startswith("Direct3D")
+        ),
         "file_overwrite": file_overwrite,
     }
     with open(os.path.join(material_dir, "config.json"), "w", encoding="utf-8") as f:
@@ -864,6 +898,11 @@ def create_material(args):
         name = _add_material_from_bin(args, project_path)
         names = [name]
     else:
+        if args.restore:
+            print(
+                "Warning! --restore has no effect without --from-bin --decompile, "
+                "there is nothing to restore."
+            )
         if not names:
             raise Exception("Material name argument was expected")
         platforms = _get_project_platforms(project_path)
@@ -955,14 +994,27 @@ def main():
         "--dxil-spirv", type=str, default=None, help="dxil-spirv decompiler command"
     )
     group.add_argument(
+        "--dxil-spirv-args",
+        type=str,
+        default="",
+        help=(
+            'Additional dxil-spirv arguments, e.g. --dxil-spirv-args="--use-reflection-names". '
+            "Arguments starting with a dash must be passed in a single quoted string "
+            "after the equals sign"
+        ),
+    )
+    group.add_argument(
         "--spirv-cross", type=str, default=None, help="spirv-cross decompiler command"
     )
     group.add_argument(
         "--spirv-cross-args",
         type=str,
-        nargs="*",
-        default=[],
-        help="Additional spirv-cross decompiler arguments",
+        default="",
+        help=(
+            'Additional spirv-cross arguments, e.g. --spirv-cross-args="--shader-model 62". '
+            "Arguments starting with a dash must be passed in a single quoted string "
+            "after the equals sign"
+        ),
     )
 
     # Pack arguments.
@@ -1144,7 +1196,19 @@ def main():
         action="store_true",
         help=(
             "With --from-bin: decompile DXIL shaders (Direct3D SM 6.x) into "
-            "readable HLSL or BGFX SC source files via dxil-spirv and spirv-cross"
+            "readable HLSL or BGFX SC source files via dxil-spirv and spirv-cross. "
+            "Use -r/--restore to also restore merged shader sources for compilation"
+        ),
+    )
+    group.add_argument(
+        "-r",
+        "--restore",
+        action="store_true",
+        help=(
+            "With --decompile: restore merged shader sources (shaders/<pass>/) and "
+            "generate config.json, so the decompiled shaders are compiled on build. "
+            "Without it, only per-variant decompiled files are stored and the "
+            "material keeps vanilla compiled shaders"
         ),
     )
     group.add_argument(
@@ -1169,14 +1233,27 @@ def main():
         "--dxil-spirv", type=str, default=None, help="dxil-spirv decompiler command"
     )
     group.add_argument(
+        "--dxil-spirv-args",
+        type=str,
+        default="",
+        help=(
+            'Additional dxil-spirv arguments, e.g. --dxil-spirv-args="--use-reflection-names". '
+            "Arguments starting with a dash must be passed in a single quoted string "
+            "after the equals sign"
+        ),
+    )
+    group.add_argument(
         "--spirv-cross", type=str, default=None, help="spirv-cross decompiler command"
     )
     group.add_argument(
         "--spirv-cross-args",
         type=str,
-        nargs="*",
-        default=[],
-        help="Additional spirv-cross decompiler arguments",
+        default="",
+        help=(
+            'Additional spirv-cross arguments, e.g. --spirv-cross-args="--shader-model 62". '
+            "Arguments starting with a dash must be passed in a single quoted string "
+            "after the equals sign"
+        ),
     )
     group.add_argument(
         "--timeout",
