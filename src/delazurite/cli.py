@@ -128,6 +128,7 @@ def unpack(args):
                 _split_tool_args(args.spirv_cross_args),
                 backend=args.decompile_backend,
                 dxil_spirv_args=_split_tool_args(args.dxil_spirv_args),
+                progress=lambda line: print("  " + line),
             )
             for shader_pass, variant_index, shader in decompiled:
                 _store_decompiled_shader(
@@ -236,6 +237,7 @@ def restore_single_material(args, file: str):
         args.merge_stages,
         not args.no_processing,
         args.timeout,
+        progress=lambda line: print("  " + line),
     )
     for platform, stage, shader_pass, code in shader_codes:
         file_name_tokens = [file_name]
@@ -670,7 +672,17 @@ def _add_material_from_bin(args, project_path: str) -> str:
 
     # Stores the full material structure: material.json, buffers, uniforms and
     # passes with variants and compiled shaders.
+    store_started = time.perf_counter()
     material.store(name, project_path)
+    variant_count = sum(len(shader_pass.variants) for shader_pass in material.passes)
+    shader_count = sum(
+        len(variant.shaders) for shader_pass in material.passes for variant in shader_pass.variants
+    )
+    print(
+        f"[1/3] Stored material structure "
+        f"({len(material.passes)} passes, {variant_count} variants, "
+        f"{shader_count} shaders) in {time.perf_counter() - store_started:.2f}s"
+    )
 
     if not args.decompile:
         _write_template_sources(mat_dir)
@@ -714,6 +726,19 @@ def _add_material_from_bin(args, project_path: str) -> str:
         print(f"Warning! {e}\nSkipping decompilation.")
         return name
 
+    target_shader_count = sum(
+        1
+        for shader_pass in material.passes
+        for variant in shader_pass.variants
+        for shader in variant.shaders
+        if shader.platform in platforms
+    )
+    print(
+        f"[2/3] Decompiling DXIL shaders "
+        f"({', '.join(sorted(p.name for p in platforms))}, "
+        f"{target_shader_count} shaders, {args.decompile_backend} backend)..."
+    )
+    decompile_started = time.perf_counter()
     decompiled = material.decompile_dxil(
         dxil_spirv,
         spirv_cross,
@@ -721,13 +746,19 @@ def _add_material_from_bin(args, project_path: str) -> str:
         platforms,
         args.decompile_backend,
         dxil_spirv_args=_split_tool_args(args.dxil_spirv_args),
+        progress=lambda line: print("  " + line),
     )
-    print(f"Decompiled {len(decompiled)} shaders via dxil-spirv and spirv-cross")
+    print(
+        f"      Decompiled {len(decompiled)} shaders in "
+        f"{time.perf_counter() - decompile_started:.2f}s"
+    )
 
     material_dir = os.path.abspath(mat_dir)
     for shader_pass, variant_index, shader in decompiled:
         _store_decompiled_shader(shader_pass, variant_index, shader, material_dir, args.decompile_backend)
 
+    print("[3/3] Restoring shader sources...")
+    restore_started = time.perf_counter()
     if args.restore:
         if args.decompile_backend == "dxc":
             _restore_hlsl_sources(material, material_dir, platforms, args)
@@ -735,6 +766,7 @@ def _add_material_from_bin(args, project_path: str) -> str:
             _restore_bgfx_sources(material, material_dir, platforms, args)
     else:
         _restore_variant_sources(material, material_dir, platforms, args)
+    print(f"      Done in {time.perf_counter() - restore_started:.2f}s")
 
     print(f'Added material "{name}" with decompiled shader sources')
     return name
@@ -766,6 +798,7 @@ def _restore_hlsl_sources(material: Material, material_dir: str, platforms, args
         merge_stages=False,
         process_shaders=False,
         search_timeout=args.timeout,
+        progress=lambda line: print("  " + line),
     )
 
     stage_files = {
@@ -838,6 +871,7 @@ def _restore_bgfx_sources(material: Material, material_dir: str, platforms, args
         merge_stages=False,
         process_shaders=True,
         search_timeout=args.timeout,
+        progress=lambda line: print("  " + line),
     )
 
     stage_files = {
@@ -950,7 +984,7 @@ def _restore_variant_sources(material: Material, material_dir: str, platforms, a
     restored_count = 0
     multi_platform = len(platforms) > 1
 
-    for shader_pass in material.passes:
+    for pass_index, shader_pass in enumerate(material.passes):
         pass_name = shader_pass.name
         pass_entries: dict[int, dict] = {}
 
@@ -959,6 +993,8 @@ def _restore_variant_sources(material: Material, material_dir: str, platforms, a
             if not stage_codes:
                 continue
 
+            variant_started = time.perf_counter()
+            variant_files = 0
             flags = variant_flags.get((pass_name, variant_index), {})
             variant_entry: dict = {}
 
@@ -1024,6 +1060,7 @@ def _restore_variant_sources(material: Material, material_dir: str, platforms, a
                         f.write(restored_code)
 
                     restored_count += 1
+                    variant_files += 1
                     relative_path = relative_path.replace(os.sep, "/")
 
                     if multi_platform:
@@ -1035,6 +1072,11 @@ def _restore_variant_sources(material: Material, material_dir: str, platforms, a
 
             if variant_entry:
                 pass_entries[variant_index] = variant_entry
+                print(
+                    f"  [{pass_index + 1}/{len(material.passes)}] \"{pass_name}\" "
+                    f"variant #{variant_index}: {variant_files} file(s) in "
+                    f"{time.perf_counter() - variant_started:.2f}s"
+                )
 
         if not pass_entries:
             continue
@@ -1081,7 +1123,6 @@ def _restore_variant_sources(material: Material, material_dir: str, platforms, a
         f"Restored {restored_count} per-variant shader sources "
         "into the shaders folder"
     )
-
 
 def create_material(args):
     project_path = args.project_path

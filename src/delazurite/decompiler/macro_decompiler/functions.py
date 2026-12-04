@@ -315,8 +315,18 @@ def _extract_variable_definition(code: str):
 
         bracket_index = truncated_reversed_code.find("}")
 
+        variable_type_match = None
         while True:
             variable_type_match = re.search(type_pattern, truncated_reversed_code)
+            if variable_type_match is None:
+                # No "type name" sequence found before the variable. Happens
+                # for declarations at the very beginning of the file (for
+                # example "Texture2D<int4> _8 : register(...);" in HLSL
+                # produced by spirv-cross), where the text before the name is
+                # too short to contain a type. Skip such variables: they are
+                # always globals, and only non-global variables are looked up
+                # during function emission.
+                break
             if bracket_index != -1 and variable_type_match.start() > bracket_index:
                 bracket_balance = -1
                 for i in range(bracket_index + 1, len(truncated_reversed_code)):
@@ -336,8 +346,15 @@ def _extract_variable_definition(code: str):
                 bracket_index = truncated_reversed_code.find("}")
             else:
                 break
+
+        if variable_type_match is None:
+            continue
+
         variable_type = variable_type_match.group(1)[::-1]
-        variable_type = re.match(empty_space_pattern, variable_type).group(1)
+        variable_type_match = re.match(empty_space_pattern, variable_type)
+        if variable_type_match is None:
+            continue
+        variable_type = variable_type_match.group(1)
         variable_type = re.sub(space_replace_pattern, " ", variable_type)
         variable_definitions[variable_name] = (
             variable_type,

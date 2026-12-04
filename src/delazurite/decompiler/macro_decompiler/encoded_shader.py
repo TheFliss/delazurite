@@ -25,6 +25,9 @@ class EncodedShader:
     def __init__(self, permutations: list[ShaderPermutation]):
         self.main_shader = EncodedUniqufiedPermutations()
         self.line_decode_table = []
+        # Inverse of line_decode_table, for O(1) line index lookups.
+        # A list .index() scan here is quadratic on large shaders.
+        self._line_decode_index: dict[ShaderLine, ShaderLineIndex] = {}
         self.functions = {}
 
         uniqufied_functions: dict[FunctionName, dict[ShaderCode, list[ShaderFlags]]] = (
@@ -73,11 +76,11 @@ class EncodedShader:
         for code, flag_list in table.items():
             encoded_shader: list[ShaderLineIndex] = []
             for line in code.splitlines():
-                try:
-                    line_index = self.line_decode_table.index(line)
-                except ValueError:
+                line_index = self._line_decode_index.get(line)
+                if line_index is None:
                     line_index = len(self.line_decode_table)
                     self.line_decode_table.append(line)
+                    self._line_decode_index[line] = line_index
 
                 encoded_shader.append(line_index)
 

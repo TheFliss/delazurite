@@ -1,8 +1,10 @@
 import pyjson5
 import json
 import os
+import time
 from Crypto.Cipher import AES
 from io import BytesIO
+from typing import Callable
 
 from delazurite.decompiler.macro_decompiler import InputVariant, restore_code
 from delazurite.decompiler.varying_decompiler import (
@@ -531,9 +533,14 @@ class Material:
         merge_stages=False,
         process_shaders=False,
         search_timeout: float = 10,
+        progress: Callable[[str], None] | None = None,
     ) -> list[tuple[ShaderPlatform, ShaderStage, str, str]]:
         """
         Attempts to combine shader permutations into one shader (essl, glsl or metal only only).
+
+        The optional `progress` callback is invoked with a short status line
+        after every processed pass, which allows callers to show console
+        progress.
         """
 
         if not self.passes:
@@ -626,6 +633,7 @@ class Material:
 
             for shader_pass, stage_dict in shader_definitions.items():
                 for stage, code_list in stage_dict.items():
+                    restore_started = time.perf_counter()
                     macros, code = restore_code(
                         code_list,
                         process_shaders=process_shaders,
@@ -680,6 +688,13 @@ class Material:
 
                     restored_shaders.append((platform, stage, shader_pass, code))
 
+                    if progress is not None:
+                        progress(
+                            f'"{shader_pass}" ({stage.name}, {len(code_list)} '
+                            f"variant(s)): restored in "
+                            f"{time.perf_counter() - restore_started:.2f}s"
+                        )
+
         return restored_shaders
 
     def sort_variants(self):
@@ -697,6 +712,7 @@ class Material:
         platforms: set[ShaderPlatform] | None = None,
         backend: str = "bgfx",
         dxil_spirv_args: list[str] | None = None,
+        progress: Callable[[str], None] | None = None,
     ) -> list[tuple["Pass", int, "ShaderDefinition"]]:
         """
         Attempts to decompile compiled shaders of DXIL platforms (Direct3D SM 6.x)
@@ -709,6 +725,10 @@ class Material:
         be stored to files or restored with the standard restore pipeline.
         Legacy bytecode (Direct3D SM 4.x/5.x) is skipped.
 
+        The optional `progress` callback is invoked with a short status line
+        after every processed pass, which allows callers to show console
+        progress.
+
         Returns a list of tuples (pass, variant index, shader definition) for
         every successfully decompiled shader.
         """
@@ -716,8 +736,12 @@ class Material:
             raise Exception(f'Unknown decompilation backend "{backend}"')
 
         decompiled: list[tuple[Pass, int, ShaderDefinition]] = []
+        total_passes = len(self.passes)
 
-        for shader_pass in self.passes:
+        for pass_index, shader_pass in enumerate(self.passes):
+            pass_decompiled = 0
+            pass_failed = 0
+
             for variant_index, variant in enumerate(shader_pass.variants):
                 for shader in variant.shaders:
                     if platforms is not None and shader.platform not in platforms:
@@ -734,6 +758,7 @@ class Material:
                             dxil_spirv_args=dxil_spirv_args,
                         )
                     except Exception as e:
+                        pass_failed += 1
                         print(
                             f"Warning! Failed to decompile shader "
                             f'"{shader_pass.name}" variant {variant_index} '
@@ -746,6 +771,16 @@ class Material:
 
                     shader.bgfx_shader.shader_bytes = code.encode()
                     decompiled.append((shader_pass, variant_index, shader))
+                    pass_decompiled += 1
+
+            if progress is not None:
+                status = (
+                    f"[{pass_index + 1}/{total_passes}] \"{shader_pass.name}\": "
+                    f"{pass_decompiled} decompiled"
+                )
+                if pass_failed:
+                    status += f", {pass_failed} failed"
+                progress(status)
 
         return decompiled
 

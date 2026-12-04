@@ -74,6 +74,17 @@ def diff_permutations(encoded_permutations: EncodedUniqufiedPermutations):
     for i, (code, flag_list) in enumerate(
         zip(encoded_permutations.codes, encoded_permutations.flags)
     ):
+        if not lines:
+            # First permutation (nothing accumulated yet): every line is an
+            # insertion. Calling myers.diff with an empty source produces the
+            # same result, but takes quadratic time (it has to "insert" all
+            # lines one by one), which is very noticeable on large shaders
+            # (for example, compute shaders of several thousand lines).
+            lines = list(code)
+            line_conditions = [copy(flag_list) for _ in code]
+            line_metadata = [[(i, index)] for index in range(len(code))]
+            continue
+
         diff = myers.diff(lines, code)
         lines = []
         new_conditions = []
